@@ -195,32 +195,21 @@ CALLは次の命令番号をstackへ保存して分岐し、RETは保存され�
 12
 ```
 
-検証時は `cerune check src/cpu.ceru` の後、IR・MIR・SSA・VMの各実行で同じ出力になることを確認します。変更前のLIFO出力 `20` と `10` も維持します。なおCisaのstackは16 wordで、CALLの戻り先とPUSHしたデータは同じRAMを使います。呼出規約や任意のプログラムのstack安全性を提供するものではありません。
+[登録テスト](Cerune.test.toml) で上の3行と正常終了を照合します。Cisa のスタックは16 wordで、CALLの戻り先とPUSHしたデータは同じRAMを使います。呼出規約や任意のプログラムのstack安全性を提供するものではありません。
 
 ## CeruneのDogfooding
 
 CisaはCeruneそのもののDogfoodingでもあります。
 
-現在は同じCisaプログラムを、Ceruneの複数の実行経路で動かして結果を比較できます。
+[Cerune.toml](Cerune.toml) の `cpu` を指定して起動します。Cerune v0.11.0 で次のコマンドを試せます。最後のコマンドで同じ ROM を HIR・MIR・SSA・VM の4経路で検証します。
 
-```powershell
-cerune check src/cpu.ceru
-
-cerune run src/cpu.ceru
-cerune run-mir src/cpu.ceru
-cerune run-mir src/cpu.ceru --ssa
-cerune run-vm src/cpu.ceru
+```sh
+cerune project check --manifest Cerune.toml --allow-read . --sources
+cerune project run cpu --manifest Cerune.toml --allow-read . --route vm
+cerune project test --manifest Cerune.toml --tests Cerune.test.toml --allow-read .
 ```
 
-現在のstack / CALL / RETテストで期待する共通結果は次の通りです。
-
-```text
-20
-10
-12
-```
-
-つまりざっくり、
+検証する順番は次のとおりです。
 
 ```text
 Cisa

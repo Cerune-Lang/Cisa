@@ -1,0 +1,8 @@
+schema = 1
+
+[tests.nested-calls]
+target = "cpu"
+routes = ["hir", "mir", "ssa", "vm"]
+[tests.nested-calls.expect]
+termination = "normal"
+stdout = "20\n10\n12\n"

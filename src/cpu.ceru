@@ -1224,37 +1224,90 @@ fn step(machine: Machine, rom: [u32; ROM_SIZE]) -> Machine {
 // CALL/RETはゲストCPUのRAM stackを使う。
 // Cerune側の再帰呼び出しは必要ない。
 
-program: [u32; ROM_SIZE] = [
-    encode_movi(0u8, 10u16),            // 0
-    encode_push(0u8),                  // 1
-    encode_movi(0u8, 20u16),            // 2
-    encode_push(0u8),                  // 3
-    encode_pop(1u8),                   // 4
-    encode_out(1u8),                   // 5 -> 20
-    encode_pop(2u8),                   // 6
-    encode_out(2u8),                   // 7 -> 10
-    encode_call(11u16),                // 8
-    encode_out(3u8),                   // 9 -> 12
-    encode_halt(),                     // 10
-    encode_movi(3u8, 4u16),            // 11
-    encode_call(14u16),                // 12
-    encode_ret(),                      // 13
-    encode_movi(4u8, 8u16),            // 14
-    encode_add(3u8, 3u8, 4u8),         // 15
-    encode_ret(),                      // 16
-];
+fn main() -> void {
+    program: [u32; ROM_SIZE] = [
+        encode_movi(0u8, 10u16),            // 0
+        encode_push(0u8),                  // 1
+        encode_movi(0u8, 20u16),            // 2
+        encode_push(0u8),                  // 3
+        encode_pop(1u8),                   // 4
+        encode_out(1u8),                   // 5 -> 20
+        encode_pop(2u8),                   // 6
+        encode_out(2u8),                   // 7 -> 10
+        encode_call(11u16),                // 8
+        encode_out(3u8),                   // 9 -> 12
+        encode_halt(),                     // 10
+        encode_movi(3u8, 4u16),            // 11
+        encode_call(14u16),                // 12
+        encode_ret(),                      // 13
+        encode_movi(4u8, 8u16),            // 14
+        encode_add(3u8, 3u8, 4u8),         // 15
+        encode_ret(),                      // 16
+    ];
 
-// -----------------------------------------------------------------------------
-// Initial machine state
-// -----------------------------------------------------------------------------
+    // -----------------------------------------------------------------------------
+    // Initial machine state
+    // -----------------------------------------------------------------------------
 
-mut machine: Machine = Machine {
-    cpu: Cpu {
-        // r0 ～ r7
+    mut machine: Machine = Machine {
+        cpu: Cpu {
+            // r0 ～ r7
+            //
+            // 起動時は全部0。
+
+            regs: [
+                0u32,
+                0u32,
+                0u32,
+                0u32,
+                0u32,
+                0u32,
+                0u32,
+                0u32,
+            ],
+
+
+            // ROMの0番から開始。
+
+            pc: 0,
+
+
+            // stackは空。
+            //
+            // RAM_SIZE=16なので、その1個上を指す。
+
+            sp: STACK_EMPTY_SP,
+
+
+            // reset時のflag値はまだ仮仕様。
+
+            zero: true,
+
+
+            // 起動直後なのでcarry/borrowなし。
+
+            carry: false,
+
+
+            // CPUはまだ動作中。
+
+            halted: false,
+        },
+
+
+        // RAMも起動時はすべて0。
         //
-        // 起動時は全部0。
+        // 上端側はstackとして使われる。
 
-        regs: [
+        ram: [
+            0u32,
+            0u32,
+            0u32,
+            0u32,
+            0u32,
+            0u32,
+            0u32,
+            0u32,
             0u32,
             0u32,
             0u32,
@@ -1264,90 +1317,39 @@ mut machine: Machine = Machine {
             0u32,
             0u32,
         ],
+    };
 
 
-        // ROMの0番から開始。
+    // -----------------------------------------------------------------------------
+    // Machine execution loop
+    // -----------------------------------------------------------------------------
 
-        pc: 0,
-
-
-        // stackは空。
-        //
-        // RAM_SIZE=16なので、その1個上を指す。
-
-        sp: STACK_EMPTY_SP,
+    mut cycles: i64 = 0;
 
 
-        // reset時のflag値はまだ仮仕様。
-
-        zero: true,
-
-
-        // 起動直後なのでcarry/borrowなし。
-
-        carry: false,
-
-
-        // CPUはまだ動作中。
-
-        halted: false,
-    },
-
-
-    // RAMも起動時はすべて0。
+    // HALTするか100命令に達するまで実行する。
     //
-    // 上端側はstackとして使われる。
+    // 現在は:
+    //
+    //   1 step = 1 instruction
+    //
+    // であり、実際のhardware clockとはまだ一致しない。
 
-    ram: [
-        0u32,
-        0u32,
-        0u32,
-        0u32,
-        0u32,
-        0u32,
-        0u32,
-        0u32,
-        0u32,
-        0u32,
-        0u32,
-        0u32,
-        0u32,
-        0u32,
-        0u32,
-        0u32,
-    ],
-};
+    while !machine.cpu.halted && cycles < 100 {
+        machine = step(
+            machine,
+            program,
+        );
+
+        cycles = cycles + 1;
+    }
 
 
-// -----------------------------------------------------------------------------
-// Machine execution loop
-// -----------------------------------------------------------------------------
+    // -----------------------------------------------------------------------------
+    // Execution limit
+    // -----------------------------------------------------------------------------
 
-mut cycles: i64 = 0;
-
-
-// HALTするか100命令に達するまで実行する。
-//
-// 現在は:
-//
-//   1 step = 1 instruction
-//
-// であり、実際のhardware clockとはまだ一致しない。
-
-while !machine.cpu.halted && cycles < 100 {
-    machine = step(
-        machine,
-        program,
-    );
-
-    cycles = cycles + 1;
-}
-
-
-// -----------------------------------------------------------------------------
-// Execution limit
-// -----------------------------------------------------------------------------
-
-if !machine.cpu.halted {
-    print("cycle limit reached");
+    if !machine.cpu.halted {
+        print("cycle limit reached");
+    }
 }

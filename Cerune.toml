@@ -1,0 +1,11 @@
+schema = 1
+
+[project]
+name = "cisa"
+
+[sources]
+roots = ["src"]
+
+[targets.cpu]
+kind = "application"
+entry = "src/cpu.ceru"

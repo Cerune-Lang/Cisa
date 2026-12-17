@@ -1,0 +1,20 @@
+name: Registered CPU
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  rom:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: Cerune-Lang/setup-cerune@664badd0a1afaf8ac2e21f21433e4808cb8a173f
+        with:
+          version: '0.11.0'
+      - run: cerune project check --manifest Cerune.toml --allow-read . --sources
+      - run: cerune project test --manifest Cerune.toml --tests Cerune.test.toml --allow-read .
