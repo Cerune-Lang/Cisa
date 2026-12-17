@@ -304,3 +304,22 @@ FPGA
 ## 名前の由来
 
 Cerune ISA から Cisa。
+
+## CALL / RET の回帰テスト
+
+[検査スクリプト](scripts/check_cpu.py)がデモ用の17命令のROMを一時フォルダに複製し、指定した命令だけを入れ替えます。各例を HIR・MIR・SSA・VM で実行し、終了コード、標準出力、標準エラーを照合します。
+
+| 試す動作 | 期待する表示 |
+| --- | --- |
+| 2段の呼出しから順に戻る | 20、10、12 を1行ずつ表示 |
+| 17番の命令を呼ぶ | `call target out of range` |
+| 0番を繰り返し呼ぶ | `stack overflow` |
+| スタックが空のまま戻る | `stack underflow` |
+| 17番を戻り先として取り出す | `return address out of range` |
+
+~~~sh
+python -B -m unittest discover -s tests -v
+python -B scripts/check_cpu.py --binary cerune
+~~~
+
+[GitHub Actions](.github/workflows/project.yml) では登録アプリの試験と同じ Cerune を使います。デモの命令数や並びを変えるときは、[命令を差し替える試験](tests/test_check_cpu.py)も更新してください。
