@@ -1,6 +1,7 @@
 name: Registered CPU
 on:
   pull_request:
+  workflow_dispatch:
   push:
     branches: [main]
 permissions:
@@ -18,3 +19,7 @@ jobs:
           version: '0.11.0'
       - run: cerune project check --manifest Cerune.toml --allow-read . --sources
       - run: cerune project test --manifest Cerune.toml --tests Cerune.test.toml --allow-read .
+      - name: Test the ROM fixture generator
+        run: python3 -B -m unittest discover -s tests -v
+      - name: Compare CALL and RET on HIR, MIR, SSA and VM
+        run: python3 -B scripts/check_cpu.py --binary cerune

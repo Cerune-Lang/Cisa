@@ -4,3 +4,5 @@ target/
 *.exe
 *.bin
 *.rom
+__pycache__/
+*.pyc

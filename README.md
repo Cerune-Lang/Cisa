@@ -307,13 +307,19 @@ Cerune ISA から Cisa。
 
 ## CALL / RET の回帰テスト
 
-正常系（`20\n10\n12\n`）と4つの異常系（CALL範囲外、stack overflow、空stack RET、RET戻り先範囲外）を、IR / MIR / SSA / VM の4経路で自動検証します。
+[検査スクリプト](scripts/check_cpu.py)がデモ用の17命令のROMを一時フォルダに複製し、指定した命令だけを入れ替えます。各例を HIR・MIR・SSA・VM で実行し、終了コード、標準出力、標準エラーを照合します。
 
-```powershell
-python scripts/check_cpu.py --binary cerune
-python -m unittest discover -s tests -v
-```
+| 試す動作 | 期待する表示 |
+| --- | --- |
+| 2段の呼出しから順に戻る | 20、10、12 を1行ずつ表示 |
+| 17番の命令を呼ぶ | `call target out of range` |
+| 0番を繰り返し呼ぶ | `stack overflow` |
+| スタックが空のまま戻る | `stack underflow` |
+| 17番を戻り先として取り出す | `return address out of range` |
 
-`scripts/check_cpu.py` は `src/cpu.ceru` を変更せず、一時ディレクトリに5つのケースを作成します。各ケースについて `cerune check` と4経路の終了コード・標準出力・標準エラーを検査します。GitHub Actionsも同じコマンドを実行します。
+~~~sh
+python -B -m unittest discover -s tests -v
+python -B scripts/check_cpu.py --binary cerune
+~~~
 
-**注意:** 現在は17命令のデモROMを対象とした回帰テストです。デモROMを変更した場合は、テスト側の期待命令とケースを更新してください。CPUの内部PC/SP/RAMの値そのものを検証するものではありません。
+[GitHub Actions](.github/workflows/project.yml) では登録アプリの試験と同じ Cerune を使います。デモの命令数や並びを変えるときは、[命令を差し替える試験](tests/test_check_cpu.py)も更新してください。
