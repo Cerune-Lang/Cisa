@@ -1,0 +1,6 @@
+schema = 1
+
+[native]
+application = "cpu"
+required-tests = ["nested-calls"]
+candidate-test = "nested-calls"
