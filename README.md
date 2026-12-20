@@ -209,25 +209,27 @@ cerune project run cpu --manifest Cerune.toml --allow-read . --route vm
 cerune project test --manifest Cerune.toml --tests Cerune.test.toml --allow-read .
 ```
 
-検証する順番は次のとおりです。
+同じ命令列を使って、CPU の計算と配布した実行ファイルの両方を確かめます。
 
 ```text
-Cisa
-  ↓
-Machine state
-  ↓
-CPU + RAM + Stack
-  ↓
-Cerune
-  ├─ IR
-  ├─ MIR
-  ├─ SSA
-  └─ VM
+ROM → CPU・RAM・スタック
+       ├─ HIR / MIR / SSA / VM  → 20, 10, 12
+       └─ Native → 梱包 → 展開  → 20, 10, 12
 ```
 
-という経路で同じCPUを観察できます。
+### CPU をビルドし、展開先で同じ ROM を動かす
 
-Cisaを育てながらCerune側の表現や実行経路も育てて、両方をDogfoodingしていく予定です。
+Linux x64 で Clang を使う例です。コマンド名が `clang-22` なら、先に `export CLANG=clang-22` を実行します。[配布の設定](Cerune.release.toml)で、実行ファイルにも [`nested-calls`](Cerune.test.toml) を指定します。入れ子の呼び出しから戻ると、`20`、`10`、`12` が1行ずつ出ます。
+
+```sh
+out=$(mktemp -d)
+linker=$(command -v "${CLANG:-clang}")
+cerune project build native cpu --manifest Cerune.toml --allow-read . --target x86_64-unknown-linux-gnu --linker "$linker" -o "$out/built"
+cerune project release verify --manifest Cerune.toml --tests Cerune.test.toml --release Cerune.release.toml --target x86_64-unknown-linux-gnu --allow-read . --build "$out/built" --receipt "$out/candidate.json"
+cerune project release package --receipt "$out/candidate.json" --build "$out/built" --archive "$out/cpu.tar.gz"
+```
+
+`verify` は4経路と実行ファイルの結果を `candidate.json` に記録します。`package` は展開したファイルの SHA-256 と実行結果を照合し、成功すると `$out/cpu.tar.gz` を保存します。
 
 
 ## やりたいこと
