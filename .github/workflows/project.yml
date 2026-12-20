@@ -14,9 +14,9 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: Cerune-Lang/setup-cerune@664badd0a1afaf8ac2e21f21433e4808cb8a173f
+      - uses: Cerune-Lang/setup-cerune@24c96657c764d3f2a61749d9f3815464ad10cae2
         with:
-          version: '0.11.0'
+          version: '0.12.0'
       - run: cerune project check --manifest Cerune.toml --allow-read . --sources
       - run: cerune project test --manifest Cerune.toml --tests Cerune.test.toml --allow-read .
       - name: Test the ROM fixture generator

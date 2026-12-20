@@ -201,7 +201,7 @@ CALLは次の命令番号をstackへ保存して分岐し、RETは保存され�
 
 CisaはCeruneそのもののDogfoodingでもあります。
 
-[Cerune.toml](Cerune.toml) の `cpu` を指定して起動します。Cerune v0.11.0 で次のコマンドを試せます。最後のコマンドで同じ ROM を HIR・MIR・SSA・VM の4経路で検証します。
+[Cerune.toml](Cerune.toml) の `cpu` を指定して起動します。Cerune v0.12.0 で次のコマンドを試せます。最後のコマンドで同じ ROM を HIR・MIR・SSA・VM の4経路で検証します。
 
 ```sh
 cerune project check --manifest Cerune.toml --allow-read . --sources
