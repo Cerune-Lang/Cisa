@@ -108,7 +108,7 @@
 //   |  opcode   |     rd     |     rs1     |    rs2     |
 //   +-----------+------------+-------------+------------+
 //
-// ADD / SUBなどで使う。
+// ADD、SUB、AND、OR、XOR がこの形式を使う。
 //
 //
 // -----------------------------------------------------------------------------
@@ -168,6 +168,18 @@
 //   rs1 - rs2 を32bit減算してrdへ入れる。
 //   underflowした場合はwraparoundする。
 //   borrowが発生した場合はcarry=true。
+//
+// AND rd, rs1, rs2
+//   両方で 1 のビットを取り出す。例として、入力とマスクの AND でボタンを選ぶ。
+//
+// OR rd, rs1, rs2
+//   一方でも 1 のビットを立てる。複数のボタンを選ぶマスクを作れる。
+//
+// XOR rd, rs1, rs2
+//   前回と今回の入力を比べ、押したか離したボタンのビットを立てる。
+//
+// 3 命令とも 32 ビットの結果を rd に書き、結果が 0 のときだけ zero が true になる。
+// carry は false に戻る。XOR の直後に JZ を置くと、ボタンに変化がないときに分岐する。
 //
 // JMP target
 //   無条件branch。
@@ -276,6 +288,10 @@ const OP_POP: u8 = 10;
 const OP_CALL: u8 = 11;
 const OP_RET: u8 = 12;
 
+const OP_AND: u8 = 13;
+const OP_OR: u8 = 14;
+const OP_XOR: u8 = 15;
+
 
 // HALT
 const OP_HALT: u8 = 255;
@@ -328,9 +344,9 @@ type Cpu {
     //
     // ADDではcarry-out。
     //
-    // SUBでは現在borrowをtrueとしている。
+    // SUB では暫定的に、借りが生じたときに true を設定する。
     //
-    // SUB時の意味はまだ仮仕様。
+    // AND、OR、XOR は false を書き込む。
     carry: bool,
 
 
@@ -379,23 +395,32 @@ fn encode_movi(rd: u8, immediate: u16) -> u32 {
 }
 
 
-fn encode_add(rd: u8, rs1: u8, rs2: u8) -> u32 {
+fn encode_rrr(opcode: u8, rd: u8, rs1: u8, rs2: u8) -> u32 {
     // [ opcode:8 | rd:8 | rs1:8 | rs2:8 ]
-
-    return (u32(OP_ADD) << 24)
+    return (u32(opcode) << 24)
         | (u32(rd) << 16)
         | (u32(rs1) << 8)
         | u32(rs2);
 }
 
+fn encode_add(rd: u8, rs1: u8, rs2: u8) -> u32 {
+    return encode_rrr(OP_ADD, rd, rs1, rs2);
+}
 
 fn encode_sub(rd: u8, rs1: u8, rs2: u8) -> u32 {
-    // [ opcode:8 | rd:8 | rs1:8 | rs2:8 ]
+    return encode_rrr(OP_SUB, rd, rs1, rs2);
+}
 
-    return (u32(OP_SUB) << 24)
-        | (u32(rd) << 16)
-        | (u32(rs1) << 8)
-        | u32(rs2);
+fn encode_and(rd: u8, rs1: u8, rs2: u8) -> u32 {
+    return encode_rrr(OP_AND, rd, rs1, rs2);
+}
+
+fn encode_or(rd: u8, rs1: u8, rs2: u8) -> u32 {
+    return encode_rrr(OP_OR, rd, rs1, rs2);
+}
+
+fn encode_xor(rd: u8, rs1: u8, rs2: u8) -> u32 {
+    return encode_rrr(OP_XOR, rd, rs1, rs2);
 }
 
 
@@ -794,6 +819,31 @@ fn step(machine: Machine, rom: [u32; ROM_SIZE]) -> Machine {
                 // borrowあり
                 true,
             ),
+        );
+    }
+
+
+    // -------------------------------------------------------------------------
+    // EXECUTE : AND / OR / XOR
+    // -------------------------------------------------------------------------
+
+    if opcode == OP_AND || opcode == OP_OR || opcode == OP_XOR {
+        // rd が入力と同じレジスタでも、両方の値を読んでから結果を書き込む。
+        left: u32 = cpu.regs[register_index(decode_rs1(instruction))];
+        right: u32 = cpu.regs[register_index(decode_rs2(instruction))];
+
+        mut value: u32 = 0u32;
+        if opcode == OP_AND {
+            value = left & right;
+        } else if opcode == OP_OR {
+            value = left | right;
+        } else {
+            value = left ^ right;
+        }
+
+        return with_cpu(
+            machine,
+            write_register(cpu, decode_rd(instruction), value, cpu.pc + 1, false),
         );
     }
 
