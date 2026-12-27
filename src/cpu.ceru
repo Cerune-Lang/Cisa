@@ -256,18 +256,6 @@ const BYTE_MASK_U32: u32 = 255u32;
 const IMMEDIATE_MASK_U32: u32 = 65535u32;
 
 
-// u32最大値。
-//
-// 0xffffffff
-const U32_MAX_U64: u64 = 4294967295u64;
-
-
-// 2^32。
-//
-// SUBのwraparoundに使う。
-const U32_MODULO_U64: u64 = 4294967296u64;
-
-
 // -----------------------------------------------------------------------------
 // opcode
 // -----------------------------------------------------------------------------
@@ -693,147 +681,25 @@ fn step(machine: Machine, rom: [u32; ROM_SIZE]) -> Machine {
 
 
     // -------------------------------------------------------------------------
-    // EXECUTE : ADD
+    // EXECUTE : ADD / SUB / AND / OR / XOR
     // -------------------------------------------------------------------------
 
-    if opcode == OP_ADD {
-        left: u32 = cpu.regs[
-            register_index(
-                decode_rs1(instruction)
-            )
-        ];
-
-        right: u32 = cpu.regs[
-            register_index(
-                decode_rs2(instruction)
-            )
-        ];
-
-
-        // Ceruneのu32 arithmeticはchecked。
-        //
-        // そこでu64へ広げてから計算する。
-
-        wide: u64 = u64(left) + u64(right);
-
-
-        // 下位32bit。
-
-        value: u32 = u32(
-            wide & U32_MAX_U64
-        );
-
-
-        // u32最大値を超えたらcarry。
-
-        carry: bool = wide > U32_MAX_U64;
-
-
-        return with_cpu(
-            machine,
-
-            write_register(
-                cpu,
-                decode_rd(instruction),
-                value,
-                cpu.pc + 1,
-                carry,
-            ),
-        );
-    }
-
-
-    // -------------------------------------------------------------------------
-    // EXECUTE : SUB
-    // -------------------------------------------------------------------------
-
-    if opcode == OP_SUB {
-        left: u32 = cpu.regs[
-            register_index(
-                decode_rs1(instruction)
-            )
-        ];
-
-        right: u32 = cpu.regs[
-            register_index(
-                decode_rs2(instruction)
-            )
-        ];
-
-
-        // underflowしない場合。
-
-        if left >= right {
-            value: u32 = left - right;
-
-            return with_cpu(
-                machine,
-
-                write_register(
-                    cpu,
-                    decode_rd(instruction),
-                    value,
-                    cpu.pc + 1,
-
-                    // borrowなし
-                    false,
-                ),
-            );
-        }
-
-
-        // underflowする場合。
-        //
-        // Ceruneで直接:
-        //
-        //   left - right
-        //
-        // をすると停止する。
-        //
-        // そのため:
-        //
-        //   2^32 + left - right
-        //
-        // とする。
-
-        wrapped: u64 =
-            U32_MODULO_U64
-            + u64(left)
-            - u64(right);
-
-
-        value: u32 = u32(
-            wrapped & U32_MAX_U64
-        );
-
-
-        return with_cpu(
-            machine,
-
-            write_register(
-                cpu,
-                decode_rd(instruction),
-                value,
-                cpu.pc + 1,
-
-                // borrowあり
-                true,
-            ),
-        );
-    }
-
-
-    // -------------------------------------------------------------------------
-    // EXECUTE : AND / OR / XOR
-    // -------------------------------------------------------------------------
-
-    if opcode == OP_AND || opcode == OP_OR || opcode == OP_XOR {
+    if opcode == OP_ADD || opcode == OP_SUB
+        || opcode == OP_AND || opcode == OP_OR || opcode == OP_XOR {
         // rd が入力と同じレジスタでも、両方の値を読んでから結果を書き込む。
         left: u32 = cpu.regs[register_index(decode_rs1(instruction))];
         right: u32 = cpu.regs[register_index(decode_rs2(instruction))];
 
         mut value: u32 = 0u32;
-        if opcode == OP_AND {
+        mut carry: bool = false;
+        if opcode == OP_ADD {
+            // 32 ビットに収めた和が左の入力より小さければ、桁が一つ上がった。
+            value = wrapping_add(left, right);
+            carry = value < left;
+        } else if opcode == OP_SUB {
+            value = wrapping_sub(left, right);
+            carry = left < right;
+        } else if opcode == OP_AND {
             value = left & right;
         } else if opcode == OP_OR {
             value = left | right;
@@ -843,7 +709,7 @@ fn step(machine: Machine, rom: [u32; ROM_SIZE]) -> Machine {
 
         return with_cpu(
             machine,
-            write_register(cpu, decode_rd(instruction), value, cpu.pc + 1, false),
+            write_register(cpu, decode_rd(instruction), value, cpu.pc + 1, carry),
         );
     }
 
