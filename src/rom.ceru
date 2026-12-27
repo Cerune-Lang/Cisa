@@ -1,0 +1,21 @@
+import "cli.ceru" as cli;
+import "machine.ceru" as m;
+import "std:env" as env;
+import "std:fs::bytes" as fs;
+
+fn main() -> void {
+    count: i64 = env::arg_count();
+    if count == 1 || cli::trace_requested(1) {
+        match env::arg(0) {
+            env::Argument::Value { text: name } => {
+                if name != "--trace" {
+                    image: [u8] = fs::read_bytes(name, m::MAX_ROM_BYTES);
+                    m::run(borrow image, count == 2);
+                    return;
+                }
+            },
+            env::Argument::Missing {} => {},
+        }
+    }
+    print("usage: rom FILE [--trace]");
+}

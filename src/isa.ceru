@@ -1,0 +1,135 @@
+import "std:bytes" as bytes;
+
+// 上位 8 ビットが命令番号。分岐先や即値には下位 16 ビットを使う。
+pub const OP_MOVI: u8 = 1;
+pub const OP_ADD: u8 = 2;
+pub const OP_OUT: u8 = 3;
+
+pub const OP_SUB: u8 = 4;
+pub const OP_JMP: u8 = 5;
+pub const OP_JZ: u8 = 6;
+
+pub const OP_LOAD: u8 = 7;
+pub const OP_STORE: u8 = 8;
+
+pub const OP_PUSH: u8 = 9;
+pub const OP_POP: u8 = 10;
+pub const OP_CALL: u8 = 11;
+pub const OP_RET: u8 = 12;
+
+pub const OP_AND: u8 = 13;
+pub const OP_OR: u8 = 14;
+pub const OP_XOR: u8 = 15;
+
+pub const OP_HALT: u8 = 255;
+
+pub fn movi(rd: u8, immediate: u16) -> u32 {
+    // [ opcode:8 | rd:8 | immediate:16 ]
+
+    return (u32(OP_MOVI) << 24)
+        | (u32(rd) << 16)
+        | u32(immediate);
+}
+
+fn rrr(opcode: u8, rd: u8, rs1: u8, rs2: u8) -> u32 {
+    // [ opcode:8 | rd:8 | rs1:8 | rs2:8 ]
+    return (u32(opcode) << 24)
+        | (u32(rd) << 16)
+        | (u32(rs1) << 8)
+        | u32(rs2);
+}
+
+pub fn add(rd: u8, rs1: u8, rs2: u8) -> u32 {
+    return rrr(OP_ADD, rd, rs1, rs2);
+}
+
+pub fn sub(rd: u8, rs1: u8, rs2: u8) -> u32 {
+    return rrr(OP_SUB, rd, rs1, rs2);
+}
+
+pub fn bit_and(rd: u8, rs1: u8, rs2: u8) -> u32 {
+    return rrr(OP_AND, rd, rs1, rs2);
+}
+
+pub fn bit_or(rd: u8, rs1: u8, rs2: u8) -> u32 {
+    return rrr(OP_OR, rd, rs1, rs2);
+}
+
+pub fn bit_xor(rd: u8, rs1: u8, rs2: u8) -> u32 {
+    return rrr(OP_XOR, rd, rs1, rs2);
+}
+
+pub fn out(reg: u8) -> u32 {
+    // [ opcode:8 | reg:8 | unused:16 ]
+
+    return (u32(OP_OUT) << 24)
+        | (u32(reg) << 16);
+}
+
+pub fn jmp(target: u16) -> u32 {
+    // [ opcode:8 | unused:8 | target:16 ]
+
+    return (u32(OP_JMP) << 24)
+        | u32(target);
+}
+
+pub fn jz(target: u16) -> u32 {
+    // [ opcode:8 | unused:8 | target:16 ]
+
+    return (u32(OP_JZ) << 24)
+        | u32(target);
+}
+
+pub fn load(rd: u8, address: u16) -> u32 {
+    // [ opcode:8 | rd:8 | address:16 ]
+
+    return (u32(OP_LOAD) << 24)
+        | (u32(rd) << 16)
+        | u32(address);
+}
+
+pub fn store(reg: u8, address: u16) -> u32 {
+    // [ opcode:8 | reg:8 | address:16 ]
+
+    return (u32(OP_STORE) << 24)
+        | (u32(reg) << 16)
+        | u32(address);
+}
+
+pub fn push(reg: u8) -> u32 {
+    // [ opcode:8 | reg:8 | unused:16 ]
+
+    return (u32(OP_PUSH) << 24)
+        | (u32(reg) << 16);
+}
+
+pub fn pop(reg: u8) -> u32 {
+    // [ opcode:8 | reg:8 | unused:16 ]
+
+    return (u32(OP_POP) << 24)
+        | (u32(reg) << 16);
+}
+
+pub fn call(target: u16) -> u32 {
+    return (u32(OP_CALL) << 24) | u32(target);
+}
+
+pub fn ret() -> u32 {
+    return u32(OP_RET) << 24;
+}
+
+pub fn halt() -> u32 {
+    return u32(OP_HALT) << 24;
+}
+
+// 1 語を 4 バイトに変換し、最下位バイトから順に並べる。
+pub fn image(borrow program: [u32]) -> [u8] {
+    mut result: [u8] = array_repeat::<u8>(0u8, array_len(program) * 4);
+    for (mut i: i64 = 0; i < array_len(program); i = i + 1) {
+        word: [u8; 4] = bytes::encode_u32_le(program[i]);
+        for (mut j: i64 = 0; j < 4; j = j + 1) {
+            result[i * 4 + j] = word[j];
+        }
+    }
+    return result;
+}

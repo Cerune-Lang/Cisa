@@ -1,0 +1,560 @@
+import "isa.ceru" as isa;
+import "std:bytes" as bytes;
+import "std:option" as opt;
+
+// ROM はリトルエンディアンの 32 ビット命令列。分岐先は 16 ビットの命令番号。
+pub const MAX_ROM_BYTES: i64 = 65536 * 4;
+const STEP_LIMIT: i64 = 100;
+
+const REGISTER_COUNT: i64 = 8;
+const RAM_SIZE: i64 = 16;
+const STACK_EMPTY_SP: u32 = 16u32;
+const BYTE_MASK_U32: u32 = 255u32;
+const IMMEDIATE_MASK_U32: u32 = 65535u32;
+
+enum State {
+    Running, Halt, RamOutOfRange, StackOverflow, StackUnderflow, BadCall, BadReturn, UnknownOpcode,
+}
+
+// 16 語の RAM にデータと戻り先を積む。sp = 16 で空、sp = 0 で満杯。
+type Cpu {
+    regs: [u32; REGISTER_COUNT],
+    pc: u32,
+    sp: u32,
+    zero: bool,
+    carry: bool,
+    state: State,
+}
+
+type Machine {
+    cpu: Cpu,
+    ram: [u32; RAM_SIZE],
+}
+
+// 取得した命令と、実行直後のレジスタ・フラグ・停止理由を一緒に表示する。
+type Step {
+    pc: u32,
+    word: u32,
+    after: Cpu,
+}
+
+fn reset() -> Machine {
+    return Machine {
+        cpu: Cpu {
+            regs: [0, 0, 0, 0, 0, 0, 0, 0],
+            pc: 0, sp: STACK_EMPTY_SP, zero: true, carry: false, state: State::Running {},
+        },
+        ram: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    };
+}
+
+// Instruction decoder
+// -----------------------------------------------------------------------------
+
+fn decode_opcode(instruction: u32) -> u8 {
+    return u8(
+        (instruction >> 24) & BYTE_MASK_U32
+    );
+}
+
+fn decode_rd(instruction: u32) -> u8 {
+    // 23～16 ビットは、書込み先や読取り元のレジスタを示す。
+    return u8(
+        (instruction >> 16) & BYTE_MASK_U32
+    );
+}
+
+fn decode_rs1(instruction: u32) -> u8 {
+    return u8(
+        (instruction >> 8) & BYTE_MASK_U32
+    );
+}
+
+fn decode_rs2(instruction: u32) -> u8 {
+    return u8(
+        instruction & BYTE_MASK_U32
+    );
+}
+
+fn decode_immediate16(instruction: u32) -> u16 {
+    // 下位 16 ビットは即値、分岐先、RAM の位置に使う。
+    return u16(
+        instruction & IMMEDIATE_MASK_U32
+    );
+}
+
+// -----------------------------------------------------------------------------
+// Register helper
+// -----------------------------------------------------------------------------
+
+fn register_index(field: u8) -> i64 {
+    // r0 ～ r7 の選択には下位 3 ビットを使う。
+    return i64(field & 7u8);
+}
+
+// -----------------------------------------------------------------------------
+// Register write
+// -----------------------------------------------------------------------------
+
+fn write_register(
+    cpu: Cpu,
+    reg: u8,
+    value: u32,
+    next_pc: u32,
+    carry: bool,
+) -> Cpu {
+    // Ceruneのarrayはvalue。
+    //
+    // register arrayをコピーして1個だけ変更する。
+
+    mut regs: [u32; REGISTER_COUNT] = cpu.regs;
+
+    regs[register_index(reg)] = value;
+
+    return Cpu {
+        ..cpu,
+
+        regs: regs,
+
+        pc: next_pc,
+
+        // registerへ書いた値が0ならtrue。
+        zero: value == 0,
+
+        carry: carry,
+    };
+}
+
+// -----------------------------------------------------------------------------
+// Machine helper
+// -----------------------------------------------------------------------------
+
+fn with_cpu(machine: Machine, cpu: Cpu) -> Machine {
+    // RAMをそのまま残し、
+    // CPU stateだけ置き換える。
+
+    return Machine {
+        ..machine,
+        cpu: cpu,
+    };
+}
+
+// -----------------------------------------------------------------------------
+// Execute one instruction
+// -----------------------------------------------------------------------------
+
+fn stopped(machine: Machine, state: State) -> Machine {
+    return with_cpu(machine, Cpu { ..machine.cpu, state: state });
+}
+
+fn execute(machine: Machine, instruction: u32, words: i64) -> Machine {
+    cpu: Cpu = machine.cpu;
+    opcode: u8 = decode_opcode(instruction);
+
+    // -------------------------------------------------------------------------
+    // EXECUTE : MOVI
+    // -------------------------------------------------------------------------
+
+    if opcode == isa::OP_MOVI {
+        value: u32 = u32(
+            decode_immediate16(instruction)
+        );
+
+        return with_cpu(
+            machine,
+
+            write_register(
+                cpu,
+                decode_rd(instruction),
+                value,
+                cpu.pc + 1,
+                cpu.carry,
+            ),
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // EXECUTE : ADD / SUB / AND / OR / XOR
+    // -------------------------------------------------------------------------
+
+    if opcode == isa::OP_ADD || opcode == isa::OP_SUB
+        || opcode == isa::OP_AND || opcode == isa::OP_OR || opcode == isa::OP_XOR {
+        // rd が入力と同じレジスタでも、両方の値を読んでから結果を書き込む。
+        left: u32 = cpu.regs[register_index(decode_rs1(instruction))];
+        right: u32 = cpu.regs[register_index(decode_rs2(instruction))];
+
+        mut value: u32 = 0u32;
+        mut carry: bool = false;
+        if opcode == isa::OP_ADD {
+            // 32 ビットに収めた和が左の入力より小さければ、桁が一つ上がった。
+            value = wrapping_add(left, right);
+            carry = value < left;
+        } else if opcode == isa::OP_SUB {
+            value = wrapping_sub(left, right);
+            carry = left < right;
+        } else if opcode == isa::OP_AND {
+            value = left & right;
+        } else if opcode == isa::OP_OR {
+            value = left | right;
+        } else {
+            value = left ^ right;
+        }
+
+        return with_cpu(
+            machine,
+            write_register(cpu, decode_rd(instruction), value, cpu.pc + 1, carry),
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // EXECUTE : JMP
+    // -------------------------------------------------------------------------
+
+    if opcode == isa::OP_JMP {
+        target: u32 = u32(
+            decode_immediate16(instruction)
+        );
+
+        return with_cpu(
+            machine,
+
+            Cpu {
+                ..cpu,
+                pc: target,
+            },
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // EXECUTE : JZ
+    // -------------------------------------------------------------------------
+
+    if opcode == isa::OP_JZ {
+        if cpu.zero {
+            target: u32 = u32(
+                decode_immediate16(instruction)
+            );
+
+            return with_cpu(
+                machine,
+
+                Cpu {
+                    ..cpu,
+                    pc: target,
+                },
+            );
+        }
+
+        return with_cpu(
+            machine,
+
+            Cpu {
+                ..cpu,
+                pc: cpu.pc + 1,
+            },
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // EXECUTE : LOAD
+    // -------------------------------------------------------------------------
+
+    if opcode == isa::OP_LOAD {
+        address: i64 = i64(
+            decode_immediate16(instruction)
+        );
+
+        // RAM外なら停止。
+
+        if address >= array_len(machine.ram) {
+            return stopped(machine, State::RamOutOfRange {});
+        }
+
+        value: u32 = machine.ram[address];
+
+        // LOADはregister write。
+        //
+        // Zero flagを更新し、
+        // Carry flagは保持する。
+
+        return with_cpu(
+            machine,
+
+            write_register(
+                cpu,
+                decode_rd(instruction),
+                value,
+                cpu.pc + 1,
+                cpu.carry,
+            ),
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // EXECUTE : STORE
+    // -------------------------------------------------------------------------
+
+    if opcode == isa::OP_STORE {
+        address: i64 = i64(
+            decode_immediate16(instruction)
+        );
+
+        // RAM外なら停止。
+
+        if address >= array_len(machine.ram) {
+            return stopped(machine, State::RamOutOfRange {});
+        }
+
+        mut ram: [u32; RAM_SIZE] = machine.ram;
+
+        ram[address] = cpu.regs[
+            register_index(
+                decode_rd(instruction)
+            )
+        ];
+
+        // レジスタとフラグを保ち、PC を進める。
+
+        return Machine {
+            ..machine,
+
+            cpu: Cpu {
+                ..cpu,
+                pc: cpu.pc + 1,
+            },
+
+            ram: ram,
+        };
+    }
+
+    // -------------------------------------------------------------------------
+    // EXECUTE : PUSH
+    // -------------------------------------------------------------------------
+
+    if opcode == isa::OP_PUSH {
+        // PUSH reg
+        //
+        // stackはRAMの上端から下方向へ伸びる。
+        //
+        // empty:
+        //
+        //   sp = 16
+        //
+        // PUSH:
+        //
+        //   sp = 15
+        //   RAM[15] = value
+        //
+        // 次のPUSH:
+        //
+        //   sp = 14
+        //   RAM[14] = value
+
+        // sp == 0なら、もう下へ伸ばせない。
+        //
+        // RAM[0]まで使用済みの状態。
+
+        if cpu.sp == 0u32 {
+            return stopped(machine, State::StackOverflow {});
+        }
+
+        // Ceruneのunsigned subtractionはcheckedなので、
+        // 必ずsp == 0を検査してから引く。
+
+        next_sp: u32 = cpu.sp - 1u32;
+
+        mut ram: [u32; RAM_SIZE] = machine.ram;
+
+        // PUSH対象registerの値をstackへ保存。
+
+        ram[i64(next_sp)] = cpu.regs[
+            register_index(
+                decode_rd(instruction)
+            )
+        ];
+
+        // PUSHはregisterやflagを変更しない。
+        //
+        // spとpcだけ更新する。
+
+        return Machine {
+            ..machine,
+
+            cpu: Cpu {
+                ..cpu,
+
+                sp: next_sp,
+                pc: cpu.pc + 1,
+            },
+
+            ram: ram,
+        };
+    }
+
+    // -------------------------------------------------------------------------
+    // EXECUTE : POP
+    // -------------------------------------------------------------------------
+
+    if opcode == isa::OP_POP {
+        // POP reg
+        //
+        // 現在spが指しているstack topを読み、
+        // registerへ書き込む。
+        //
+        // そのあとspを1増やす。
+
+        // sp == 16ならstackは空。
+        //
+        // >= にしておくことで、
+        // 万が一spが不正な値になっていてもRAM外を読まない。
+
+        if cpu.sp >= STACK_EMPTY_SP {
+            return stopped(machine, State::StackUnderflow {});
+        }
+
+        // stack topを読む。
+
+        value: u32 = machine.ram[
+            i64(cpu.sp)
+        ];
+
+        // POPはregister writeなので、
+        // 現在のCisaのルールではZero flagも更新する。
+        //
+        // Carry flagは保持する。
+
+        popped_cpu: Cpu = write_register(
+            cpu,
+            decode_rd(instruction),
+            value,
+            cpu.pc + 1,
+            cpu.carry,
+        );
+
+        // POPが成功したのでspを戻す。
+        //
+        // ここではcpu.sp < 16が確認済みなので、
+        // +1してもu32 overflowは起きない。
+
+        return with_cpu(
+            machine,
+
+            Cpu {
+                ..popped_cpu,
+                sp: cpu.sp + 1u32,
+            },
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // EXECUTE : CALL / RET
+    // -------------------------------------------------------------------------
+
+    if opcode == isa::OP_CALL {
+        target: u32 = u32(decode_immediate16(instruction));
+
+        // 飛び先の検査に成功してから戻り先を積む。
+        if i64(target) >= words {
+            return stopped(machine, State::BadCall {});
+        }
+        if cpu.sp == 0u32 {
+            return stopped(machine, State::StackOverflow {});
+        }
+
+        next_sp: u32 = cpu.sp - 1u32;
+        mut ram: [u32; RAM_SIZE] = machine.ram;
+        ram[i64(next_sp)] = cpu.pc + 1u32;
+
+        return Machine {
+            ..machine,
+            cpu: Cpu { ..cpu, pc: target, sp: next_sp },
+            ram: ram,
+        };
+    }
+
+    if opcode == isa::OP_RET {
+        if cpu.sp >= STACK_EMPTY_SP {
+            return stopped(machine, State::StackUnderflow {});
+        }
+
+        target: u32 = machine.ram[i64(cpu.sp)];
+        if i64(target) >= words {
+            return stopped(machine, State::BadReturn {});
+        }
+
+        return with_cpu(
+            machine,
+            Cpu { ..cpu, pc: target, sp: cpu.sp + 1u32 },
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // EXECUTE : OUT
+    // -------------------------------------------------------------------------
+
+    if opcode == isa::OP_OUT {
+        print(
+            cpu.regs[
+                register_index(
+                    decode_rd(instruction)
+                )
+            ]
+        );
+
+        // レジスタとフラグを保ち、PC を進める。
+
+        return with_cpu(
+            machine,
+
+            Cpu {
+                ..cpu,
+                pc: cpu.pc + 1,
+            },
+        );
+    }
+
+    if opcode == isa::OP_HALT {
+        return stopped(machine, State::Halt {});
+    }
+    return stopped(machine, State::UnknownOpcode {});
+}
+
+pub fn run(borrow image: [u8], trace: bool) -> void {
+    size: i64 = array_len(image);
+    if size == 0 || size % 4 != 0 || size > MAX_ROM_BYTES {
+        print("expected 1..65536 complete 32-bit words");
+        return;
+    }
+
+    // 最大サイズでも、実際に訪れた命令だけを 4 バイトずつ読む。
+    mut machine: Machine = reset();
+    for (mut cycles: i64 = 0; cycles < STEP_LIMIT; cycles = cycles + 1) {
+        pc: u32 = machine.cpu.pc;
+        match bytes::read_le(borrow image, i64(pc) * 4, 4) {
+            opt::Option::<u64>::None {} => {
+                print("pc out of range");
+                print(pc);
+                return;
+            },
+            opt::Option::<u64>::Some { value: bits } => {
+                word: u32 = u32(bits);
+                machine = execute(machine, word, size / 4);
+                if trace {
+                    print(Step { pc: pc, word: word, after: machine.cpu });
+                }
+                match machine.cpu.state {
+                    State::Running {} => { continue; },
+                    State::Halt {} => { return; },
+                    State::RamOutOfRange {} => { print("ram address out of range"); },
+                    State::StackOverflow {} => { print("stack overflow"); },
+                    State::StackUnderflow {} => { print("stack underflow"); },
+                    State::BadCall {} => { print("call target out of range"); },
+                    State::BadReturn {} => { print("return address out of range"); },
+                    State::UnknownOpcode {} => { print("unknown opcode"); print(decode_opcode(word)); },
+                }
+                return;
+            },
+        }
+    }
+    print("cycle limit reached");
+}

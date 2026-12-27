@@ -1,16 +1,51 @@
 # Cisa
 
-自作言語でCPUを作ってみたくなった。  
-なんだかよく分からないけど、Ceruneに `emit-fpga` を作っても面白いかもしれないという話がある（ほんとうか？）  
+[English guide](README.en.md)
 
-ただ、いきなりFPGAに行ってもなにが必要なのか分からないので、まずはCeruneで仮想CPUを泥臭く実装してみることにした。  
+Cisa は Cerune で作った小さな仮想 CPU です。命令を組み立てて ROM ファイルを作り、レジスタやスタックが 1 命令ずつどう変わるかを確認できます。
 
-そのためにCPU、命令セット、メモリ、スタック、I/Oあたりを実際に作っていくことで、DogfoodingでCeruneにはなにが足りないのかを確認できるはず、という考え方をしています。
+自作言語で CPU を動かしてみたい。そこから始まりました。将来 FPGA に進むとしたら何が必要になるか、まずはソフトウェアで CPU・メモリ・入出力を作りながら調べています。
 
+## まず動かす
 
-## 現在地
+[Cerune v0.12.0](https://github.com/Cerune-Lang/Cerune/releases/tag/v0.12.0) を用意し、Cisa のディレクトリで実行します。
 
-いまのCisaは、32bit固定長命令を実行する小さな仮想CPUです。
+```sh
+cerune project run cpu --manifest Cerune.toml --allow-read .
+```
+
+スタックから値を取り出し、入れ子の呼出しから戻る例です。`20`、`10`、`12` の順に表示されます。呼出し位置やレジスタも見るには、同じコマンドの末尾に `-- --trace` を付けます。
+
+### ボタンの変化を ROM に書き出して実行する
+
+新しいフォルダを一つ用意します。`--allow-read .` でプロジェクトのソースを、`--file-root roms` で実行中に扱うファイルの場所を指定します。
+
+```sh
+mkdir roms
+cerune project run buttons --manifest Cerune.toml --allow-read . --file-root roms
+cerune project run rom --manifest Cerune.toml --allow-read . --file-root roms -- buttons.rom
+cerune project run rom --manifest Cerune.toml --allow-read . --route vm --file-root roms -- buttons.rom --trace
+```
+
+[buttons](src/buttons.ceru) は `buttons.rom` を新規作成します。作り直す場合は空のフォルダを指定してください。[rom](src/rom.ceru) は同じファイルを何度でも実行できます。最初の表示は新たに押したボタンの `4`、次はどちらかの時点で押していたボタンの `7` です。
+
+`--trace` を付けると、各命令を実行した直後に 1 行ずつ記録が加わります。例えば 1 行目の `pc: 0` は実行した命令の番号、`word` はその命令を整数で読んだ値です。`after` の `regs` の先頭は 3、次に読む `pc` は 1 になります。`OUT` では値の次にその命令の記録が出ます。`state` は実行中に `Running{}`、停止命令で `Halt{}` になり、失敗した命令では `BadCall{}` などの理由が入ります。記録にはレジスタの値も入るので、共有前に内容を確認してください。
+
+| 使い方 | 入力と出力 |
+| --- | --- |
+| [cpu](src/cpu.ceru) | 内蔵した 17 命令を実行。入力ファイルは不要 |
+| [buttons](src/buttons.ceru) | [命令の組立て](src/isa.ceru)から 8 命令、32 バイトのファイルを作成 |
+| [rom](src/rom.ceru) | `--` の後にファイル名を 1 個指定。末尾に `--trace` を追加可能 |
+
+### ROM の読み方
+
+[CPU](src/machine.ceru) は先頭から 4 バイトを 1 命令として、下位バイトから順に読みます。先頭の 4 バイトが 0 番の命令です。例えば `03 00 00 01` は `0x01000003`、つまり `MOVI r0, 3` です。命令番号を 4 倍すると、その命令の先頭バイトの位置になります。
+
+- 16 ビットの分岐先で指定できる全範囲に合わせ、1～65,536 命令を受け付けます。空のファイルや末尾に端数があるファイルは最初の命令を実行する前に止まります。
+- ファイルを一度読み込み、実際に通った命令をその都度 4 バイトずつ取り出します。`CALL` と `RET` は飛び先を確認してからスタックを更新します。`JMP` と成立した `JZ` は次の読取り時に飛び先を確認します。
+- `HALT` はその場で終了します。100 命令目でも実行中なら `cycle limit reached` が出ます。命令の誤りや実行上限は仮想 CPU の結果として標準出力に現れます。ファイルの未接続や読取り失敗、262,144 バイトの超過は Cerune の `file-v1` 診断で停止します。
+
+## CPU とメモリ
 
 ```text
 Cisa
@@ -31,9 +66,7 @@ Cisa
    └─ u32 fixed-width instructions
 ```
 
-Program Counterはまだbyte addressではなく、ROM上の命令番号をそのまま持っています。
-
-RAMも現在はbyte-addressedではなく、`u32` のword-addressed memoryです。
+Program Counter は ROM 上の命令番号を持ちます。RAM のアドレスは `u32` 1 語ごとに増えます。
 
 ```text
 RAM[0]
@@ -113,7 +146,7 @@ OUT  r3          // 7
 HALT
 ```
 
-新たに押されたのは左端のボタンです。この例は [CPU のソース](src/cpu.ceru) で組み立てる命令を読みやすく表記したものです。`AND r2, r2, r1` のように同じレジスタを指定したときは、書込み前の値で計算します。3 命令とも、32 ビットの結果が 0 のときだけ Zero を立てます。Carry は常に 0 になります。状態が変わったときだけ処理するには、`XOR` の直後の `JZ` で変化がない場合を飛ばせます。
+新たに押されたのは左端のボタンです。この例は [ボタンの例](src/buttons.ceru)で組み立てる命令を読みやすく表記したものです。`AND r2, r2, r1` のように同じレジスタを指定したときは、書込み前の値で計算します。3 命令とも、32 ビットの結果が 0 のときだけ Zero を立てます。Carry は常に 0 になります。状態が変わったときだけ処理するには、`XOR` の直後の `JZ` で変化がない場合を飛ばせます。
 
 ## 命令形式
 
@@ -164,7 +197,7 @@ OUT / PUSH / POPなどで使います。
 
 ## Stack
 
-現在のテストROMでは、stackのLIFO動作を確認しています。
+内蔵 ROM では、stackのLIFO動作を確認しています。
 
 人間向けに書くとこんなプログラムです。
 
@@ -213,7 +246,7 @@ RET
 
 CALLは次の命令番号をstackへ保存して分岐し、RETは保存されたPCへ戻ります。ROM外へのCALL、空stackでのRET、ROM外の戻り先、満杯stackでのCALLを検出して停止します。これはCisaのゲスト命令であり、Cerune本体の再帰には依存しません。
 
-現在のROMはLIFO検証とネストしたCALL / RETの両方を実行します。期待する出力は次の通りです。
+内蔵 ROM はLIFO検証とネストしたCALL / RETの両方を実行します。期待する出力は次の通りです。
 
 ```text
 20
@@ -295,7 +328,7 @@ Cisa
 ├─ Tooling
 │  ├─ Assembler
 │  ├─ Debug / Trace
-│  └─ ROM image
+│  └─ ROM image（作成・読取りに対応）
 │
 └─ Software
    ├─ Boot ROM
@@ -335,23 +368,22 @@ Cerune ISA から Cisa。
 
 ## 命令の回帰テスト
 
-[検査スクリプト](scripts/check_cpu.py)がデモ用の17命令のROMを一時フォルダに複製し、指定した命令だけを入れ替えます。各例を HIR・MIR・SSA・VM で実行し、終了コード、標準出力、標準エラーを照合します。
+[登録テスト](Cerune.test.toml)では、内蔵 ROM の表示、16 種類の命令を保存したときの 64 バイト、ファイル名を省いたときの案内を照合します。
 
-| 試す動作 | 期待する表示 |
+[比較スクリプト](scripts/check_cpu.py)は一時フォルダでボタンの ROM を作り、独立に用意した 32 バイトと比較します。その後、23 種類の ROM を HIR・MIR・SSA・VM で実行します。通常の出力と観測中の出力を照合し、実行した命令の順番、レジスタ、スタック、停止理由を調べます。
+
+| 試す動作 | 確認する結果 |
 | --- | --- |
-| 2段の呼出しから順に戻る | 20、10、12 を1行ずつ表示 |
-| 17番の命令を呼ぶ | `call target out of range` |
-| 0番を繰り返し呼ぶ | `stack overflow` |
-| スタックが空のまま戻る | `stack underflow` |
-| 17番を戻り先として取り出す | `return address out of range` |
-| 2 回の入力からボタンの状態を調べ、結果が 0 のときだけ分岐する | 2、14、12、0、10 |
-| 減算後に 32 ビット全体を演算し、Carry が立った時点の次の命令番号も表示する | 3、4、4294967289、7、4294967295、10、4294967294 |
-| 命令の各レジスタ番号に 8 や 255 を指定する | 2、11、2 |
-| `0 − 1`、`0xffffffff + 1`、`1 + 1`、`1 − 1` の順に計算する | 結果、Zero、Carry を順に表示。`1 + 1` では `2`、`false`、`false` に戻る |
+| 5 命令の ROM で 3 番を呼び出す | 0 → 3 → 4 → 1 → 2 の順で実行し、4660 を表示 |
+| 2 命令の ROM で 2 番を呼び出す | 先に出した 0 を残し、SP が 16 のまま停止 |
+| 0 番を繰り返し呼び出す | 16 回目で満杯になり、17 回目に停止 |
+| 先頭から 65,535 番へ飛ぶ | 最後の `HALT` まで 2 ステップ |
+| 100 命令目に `HALT` を置く、または 0 番に戻り続ける | 前者は正常に停止。後者は 100 回で上限に到達 |
+| 加減算とビット演算を続ける | 桁上がり、桁借り、Zero と Carry の変化を毎回照合 |
 
-~~~sh
+```sh
 python -B -m unittest discover -s tests -v
 python -B scripts/check_cpu.py --binary cerune
-~~~
+```
 
-[GitHub Actions](.github/workflows/project.yml) では登録アプリの試験と同じ Cerune を使います。デモの命令数や並びを変えるときは、[命令を差し替える試験](tests/test_check_cpu.py)も更新してください。
+[GitHub Actions](.github/workflows/project.yml) では Linux 向けにリンクした `rom` も `--native` で比較に加えます。作成済みの実行ファイルで同じ ROM を動かす場合は `./rom --cerune-runtime-v1 --file-root roms -- buttons.rom --trace` と指定します。

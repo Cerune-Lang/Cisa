@@ -2,10 +2,23 @@ schema = 1
 
 [project]
 name = "cisa"
+default-target = "cpu"
 
 [sources]
-roots = ["src"]
+roots = ["src", "tests"]
 
 [targets.cpu]
 kind = "application"
 entry = "src/cpu.ceru"
+
+[targets.rom]
+kind = "application"
+entry = "src/rom.ceru"
+
+[targets.buttons]
+kind = "application"
+entry = "src/buttons.ceru"
+
+[targets.encoding]
+kind = "test"
+entry = "tests/encoding.ceru"

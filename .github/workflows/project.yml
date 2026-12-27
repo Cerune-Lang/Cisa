@@ -19,10 +19,14 @@ jobs:
           version: '0.12.0'
       - run: cerune project check --manifest Cerune.toml --allow-read . --sources
       - run: cerune project test --manifest Cerune.toml --tests Cerune.test.toml --allow-read .
-      - name: Test the ROM fixture generator
+      - name: Check the ROM and trace assertions
         run: python3 -B -m unittest discover -s tests -v
-      - name: Compare stack and logic instructions on HIR, MIR, SSA and VM
-        run: python3 -B scripts/check_cpu.py --binary cerune
+      - name: Compare external ROMs on HIR, MIR, SSA, VM and Native
+        run: |
+          out=$(mktemp -d)
+          cerune emit-obj src/rom.ceru --target x86_64-unknown-linux-gnu -o "$out/rom.o"
+          "${CLANG:-clang}" "$out/rom.o" -lm -o "$out/rom"
+          python3 -B scripts/check_cpu.py --binary cerune --native "$out/rom"
       - name: Verify the packaged CPU against the nested CALL and RET example
         run: |
           out=$(mktemp -d)
