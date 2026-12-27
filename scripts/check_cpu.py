@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate Cisa's CALL/RET and 32-bit logic on Cerune's four execution routes."""
+"""Validate Cisa's CALL/RET, arithmetic and 32-bit logic on Cerune's four execution routes."""
 import argparse
 from dataclasses import dataclass
 from pathlib import Path
@@ -95,6 +95,22 @@ CASES = (
         rrr_word(15, 1, 255, 1),   # XOR r1, r7, r1
         "encode_out(1u8)",
     )),
+    # After the initial MOVI, report r2, zero and carry after each ADD or SUB.
+    Case("wrapping_flags",
+         "4294967295\nfalse\ntrue\n0\ntrue\ntrue\n2\nfalse\nfalse\n0\ntrue\nfalse\n",
+         replacements=(("cycles = cycles + 1;",
+                        "if cycles > 0 && !machine.cpu.halted {\n"
+                        "            print(machine.cpu.regs[2]);\n"
+                        "            print(machine.cpu.zero);\n"
+                        "            print(machine.cpu.carry);\n"
+                        "        }\n        cycles = cycles + 1;"),),
+         program=(
+             "encode_movi(1u8, 1u16)",
+             "encode_sub(2u8, 0u8, 1u8)",  # 0 - 1 borrows
+             "encode_add(2u8, 2u8, 1u8)",  # 0xffffffff + 1 wraps to zero
+             "encode_add(2u8, 1u8, 1u8)",  # 1 + 1 clears both flags
+             "encode_sub(2u8, 1u8, 1u8)",  # 1 - 1 sets only zero
+         )),
 )
 
 def build_case(original, case):
