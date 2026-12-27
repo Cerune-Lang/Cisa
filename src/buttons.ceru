@@ -1,0 +1,18 @@
+import "isa.ceru" as isa;
+import "std:fs::bytes" as fs;
+
+// 3 個のボタンが 011 → 110 に変化。新たに押されたビットと、どちらかで押されたビットを表示する。
+fn main() -> void {
+    program: [u32; 8] = [
+        isa::movi(0, 3),
+        isa::movi(1, 6),
+        isa::bit_xor(2, 0, 1),
+        isa::bit_and(2, 2, 1),
+        isa::out(2),
+        isa::bit_or(3, 0, 1),
+        isa::out(3),
+        isa::halt(),
+    ];
+    image: [u8] = isa::image(borrow program);
+    fs::write_bytes_new("buttons.rom", image, array_len(image));
+}

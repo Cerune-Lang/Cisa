@@ -1,0 +1,25 @@
+import "../src/isa.ceru" as isa;
+
+// すべての命令を異なるオペランドで作り、ディスクに並ぶバイトまで検査する。
+fn main() -> void {
+    program: [u32; 16] = [
+        isa::movi(7, 4660),
+        isa::add(1, 2, 3),
+        isa::out(4),
+        isa::sub(2, 3, 4),
+        isa::jmp(65535),
+        isa::jz(256),
+        isa::load(1, 15),
+        isa::store(2, 14),
+        isa::push(3),
+        isa::pop(4),
+        isa::call(513),
+        isa::ret(),
+        isa::bit_and(4, 5, 6),
+        isa::bit_or(5, 6, 7),
+        isa::bit_xor(6, 7, 0),
+        isa::halt(),
+    ];
+    image: [u8] = isa::image(borrow program);
+    print(image);
+}

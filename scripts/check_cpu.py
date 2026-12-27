@@ -1,203 +1,246 @@
 #!/usr/bin/env python3
-"""Validate Cisa's CALL/RET, arithmetic and 32-bit logic on Cerune's four execution routes."""
+"""Run actual Cisa ROM images through the registered apps on all four Cerune routes."""
 import argparse
 from dataclasses import dataclass
 from pathlib import Path
+import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-ROM_HEADER = "program: [u32; ROM_SIZE] = ["
-ROM_SIZE = 17
-FIRST = "encode_movi(0u8, 10u16),"
-SECOND = "encode_movi(0u8, 20u16),"
-ROUTES = (
-    ("IR", ("run",)),
-    ("MIR", ("run-mir",)),
-    ("SSA", ("run-mir", "--ssa")),
-    ("VM", ("run-vm",)),
-)
+ROUTES = ("hir", "mir", "ssa", "vm")
+HALT = 0xFF000000
+OUT = 0x03000000  # r0 starts at zero
+
+
+def pack(*words):
+    return struct.pack(f"<{len(words)}I", *words)
+
+
+BUTTONS = pack(0x01000003, 0x01010006, 0x0F020001, 0x0D020201,
+               0x03020000, 0x0E030001, 0x03030000, HALT)
+DEMO = (0x0100000A, 0x09000000, 0x01000014, 0x09000000,
+        0x0A010000, 0x03010000, 0x0A020000, 0x03020000,
+        0x0B00000B, 0x03030000, HALT, 0x01030004, 0x0B00000E,
+        0x0C000000, 0x01040008, 0x02030304, 0x0C000000)
+
 
 @dataclass(frozen=True)
 class Case:
     name: str
-    expected: str
-    replacements: tuple = ()
-    program: tuple = ()
+    image: bytes
+    output: str
+    pcs: tuple
+    state: str = "Halt"
 
 
-def rrr_word(opcode, rd, rs1, rs2):
-    # Exercise the decoder independently of the CPU's own instruction encoders.
-    word = int.from_bytes(bytes((opcode, rd, rs1, rs2)), "big")
-    return f"{word}u32"
-
-
+BAD_LENGTH = "expected 1..65536 complete 32-bit words\n"
 CASES = (
-    Case("normal", "20\n10\n12\n"),
-    Case("bad_call", "call target out of range\n",
-         ((FIRST, "encode_call(17u16),"),)),
-    Case("call_overflow", "stack overflow\n",
-         ((FIRST, "encode_call(0u16),"),)),
-    Case("empty_ret", "stack underflow\n",
-         ((FIRST, "encode_ret(),"),)),
-    Case("bad_ret", "return address out of range\n",
-         ((FIRST, "encode_movi(0u8, 17u16),"),
-          (SECOND, "encode_jmp(13u16),"))),
-    # Buttons 1010 and 0110: held in both samples, either sample, or changed.
-    Case("button_masks", "2\n14\n12\n0\n10\n", program=(
-        "encode_movi(1u8, 10u16)",
-        "encode_movi(2u8, 6u16)",
-        "encode_and(3u8, 1u8, 2u8)",
-        "encode_out(3u8)",
-        "encode_or(4u8, 1u8, 2u8)",
-        "encode_out(4u8)",
-        "encode_xor(2u8, 1u8, 2u8)",  # overwrite the second input
-        "encode_out(2u8)",
-        "encode_and(3u8, 3u8, 2u8)",  # 2 & 12 = 0, overwrite the first input
-        "encode_jz(11u16)",
-        "encode_out(4u8)",             # skipped
-        "encode_out(3u8)",
-        "encode_or(3u8, 3u8, 1u8)",   # clear zero
-        "encode_jz(15u16)",
-        "encode_out(3u8)",             # reached
-    )),
-    # Print the next PC while carry is set. Only the borrowing SUB instructions
-    # should produce these PCs. OUT prints each full 32-bit logic result.
-    Case("high_bits_and_carry", "3\n4\n4294967289\n7\n4294967295\n10\n4294967294\n",
-         replacements=(("cycles = cycles + 1;",
-                        "if machine.cpu.carry { print(machine.cpu.pc); }\n"
-                        "        cycles = cycles + 1;"),),
-         program=(
-             "encode_movi(1u8, 3u16)",
-             "encode_movi(2u8, 5u16)",
-             "encode_sub(3u8, 0u8, 2u8)",  # 0xfffffffb
-             "encode_sub(4u8, 0u8, 1u8)",  # 0xfffffffd
-             "encode_and(4u8, 3u8, 4u8)",  # 0xfffffff9
-             "encode_out(4u8)",
-             "encode_sub(4u8, 0u8, 1u8)",
-             "encode_or(4u8, 3u8, 4u8)",   # 0xffffffff
-             "encode_out(4u8)",
-             "encode_sub(4u8, 0u8, 1u8)",
-             "encode_xor(4u8, 4u8, 1u8)",  # 0xfffffffe
-             "encode_out(4u8)",
-         )),
-    # Each RRR field uses its low three bits: 8 selects r0, 255 selects r7.
-    Case("register_fields", "2\n11\n2\n", program=(
-        "encode_movi(0u8, 10u16)",
-        "encode_movi(7u8, 6u16)",
-        "encode_movi(1u8, 9u16)",
-        rrr_word(13, 8, 8, 255),   # AND r0, r0, r7
-        "encode_out(0u8)",
-        rrr_word(14, 255, 1, 8),   # OR  r7, r1, r0
-        "encode_out(7u8)",
-        rrr_word(15, 1, 255, 1),   # XOR r1, r7, r1
-        "encode_out(1u8)",
-    )),
-    # After the initial MOVI, report r2, zero and carry after each ADD or SUB.
-    Case("wrapping_flags",
-         "4294967295\nfalse\ntrue\n0\ntrue\ntrue\n2\nfalse\nfalse\n0\ntrue\nfalse\n",
-         replacements=(("cycles = cycles + 1;",
-                        "if cycles > 0 && !machine.cpu.halted {\n"
-                        "            print(machine.cpu.regs[2]);\n"
-                        "            print(machine.cpu.zero);\n"
-                        "            print(machine.cpu.carry);\n"
-                        "        }\n        cycles = cycles + 1;"),),
-         program=(
-             "encode_movi(1u8, 1u16)",
-             "encode_sub(2u8, 0u8, 1u8)",  # 0 - 1 borrows
-             "encode_add(2u8, 2u8, 1u8)",  # 0xffffffff + 1 wraps to zero
-             "encode_add(2u8, 1u8, 1u8)",  # 1 + 1 clears both flags
-             "encode_sub(2u8, 1u8, 1u8)",  # 1 - 1 sets only zero
-         )),
+    Case("nested_calls", pack(*DEMO), "20\n10\n12\n",
+         (*range(9), 11, 12, 14, 15, 16, 13, 9, 10)),
+    Case("buttons", BUTTONS, "4\n7\n", tuple(range(8))),
+    Case("short_call", pack(0x0B000003, 0x03030000, HALT, 0x01031234, 0x0C000000),
+         "4660\n", (0, 3, 4, 1, 2)),
+    Case("bad_call", pack(0x0B000011, *DEMO[1:]), "call target out of range\n",
+         (0,), "BadCall"),
+    Case("short_bad_call", pack(OUT, 0x0B000002), "0\ncall target out of range\n",
+         (0, 1), "BadCall"),
+    Case("call_overflow", pack(0x0B000000), "stack overflow\n",
+         (0,) * 17, "StackOverflow"),
+    Case("empty_ret", pack(0x0C000000), "stack underflow\n", (0,), "StackUnderflow"),
+    Case("bad_ret", pack(0x01000003, 0x09000000, 0x0C000000),
+         "return address out of range\n", (0, 1, 2), "BadReturn"),
+    Case("ram", pack(0x0100ABCD, 0x0800000F, 0x0701000F, 0x03010000, HALT),
+         "43981\n", (0, 1, 2, 3, 4)),
+    Case("bad_ram", pack(OUT, 0x08000010), "0\nram address out of range\n",
+         (0, 1), "RamOutOfRange"),
+    Case("bad_opcode", pack(OUT, 0xFE000000), "0\nunknown opcode\n254\n",
+         (0, 1), "UnknownOpcode"),
+    # A JMP or taken JZ updates the PC. The next fetch detects a missing word.
+    Case("bad_jmp", pack(0x05000001), "pc out of range\n1\n", (0,), "Running"),
+    Case("zero_at_reset", pack(0x06000002, OUT), "pc out of range\n2\n", (0,), "Running"),
+    Case("fall_through", pack(OUT), "0\npc out of range\n1\n", (0,), "Running"),
+    Case("last_word", pack(0x0500FFFF) + bytes(65534 * 4) + pack(HALT),
+         "", (0, 65535)),
+    Case("last_step", pack(*([0x01000000] * 99), HALT), "", tuple(range(100))),
+    Case("loop", pack(0x05000000), "cycle limit reached\n", (0,) * 100, "Running"),
+    Case("empty", b"", BAD_LENGTH, ()),
+    Case("partial", pack(OUT) + b"\xff", BAD_LENGTH, ()),
+    # Preserve the original ALU cases, including the branch skipped when r3 == 0.
+    Case("button_masks", pack(
+        0x0101000A, 0x01020006, 0x0D030102, 0x03030000, 0x0E040102,
+        0x03040000, 0x0F020102, 0x03020000, 0x0D030302, 0x0600000B,
+        0x03040000, 0x03030000, 0x0E030301, 0x0600000F, 0x03030000, HALT),
+         "2\n14\n12\n0\n10\n", (*range(10), *range(11, 16))),
+    Case("register_fields", pack(
+        0x0100000A, 0x01070006, 0x01010009, 0x0D0808FF, OUT,
+        0x0EFF0108, 0x03070000, 0x0F01FF01, 0x03010000, HALT),
+         "2\n11\n2\n", tuple(range(10))),
+    Case("high_bits_and_carry", pack(
+        0x01010003, 0x01020005, 0x04030002, 0x04040001, 0x0D040304, 0x03040000,
+        0x04040001, 0x0E040304, 0x03040000, 0x04040001, 0x0F040401, 0x03040000, HALT),
+         "4294967289\n4294967295\n4294967294\n", tuple(range(13))),
+    Case("wrapping_flags", pack(
+        0x01010001, 0x04020001, 0x02020201, 0x02020101, 0x04020101, HALT),
+         "", tuple(range(6))),
 )
 
-def build_case(original, case):
-    # The fixtures depend on the 17-word demonstration ROM. Fail rather than
-    # silently testing the original program if a future edit changes that ROM.
-    if original.count(f"const ROM_SIZE: i64 = {ROM_SIZE};") != 1:
-        raise ValueError("expected the 17-instruction demonstration ROM")
-    if original.count(ROM_HEADER) != 1:
-        raise ValueError("cannot locate the demonstration ROM")
-    result = original
-    if case.program:
-        start = original.index(ROM_HEADER) + len(ROM_HEADER)
-        end = original.find("];", start)
-        if end == -1 or len(case.program) >= ROM_SIZE:
-            raise ValueError(f"{case.name}: expected space for a terminating HALT")
-        words = case.program + ("encode_halt()",) * (ROM_SIZE - len(case.program))
-        body = "".join(f"\n        {word}," for word in words)
-        result = original[:start] + body + "\n    " + original[end:]
-    for old, new in case.replacements:
-        if result.count(old) != 1:
-            raise ValueError(f"{case.name}: expected one occurrence of {old!r}")
-        result = result.replace(old, new, 1)
-    return result
+@dataclass(frozen=True)
+class Snapshot:
+    pc: int
+    after: int
+    sp: int
+    zero: bool
+    carry: bool
+    state: str
+    regs: tuple
 
-def run_command(argv, timeout):
-    try:
-        return subprocess.run(
-            argv, stdin=subprocess.DEVNULL, capture_output=True,
-            timeout=timeout, check=False,
-        ), None
-    except (OSError, subprocess.TimeoutExpired) as error:
-        return None, f"{type(error).__name__}: {error}"
 
-def check_case(binary, path, case, timeout):
-    failures = 0
-    result, error = run_command([str(binary), "check", str(path)], timeout)
-    if error or result.returncode != 0 or result.stderr:
-        print(f"FAIL {case.name} [check]: {error or result.stderr!r}", file=sys.stderr)
-        return 1
-    print(f"PASS {case.name} [check]")
-    for route_name, route in ROUTES:
-        # --ssa follows the source path in Cerune's CLI.
-        command = [str(binary), route[0], str(path), *route[1:]]
-        result, error = run_command(command, timeout)
-        if error:
-            print(f"FAIL {case.name} [{route_name}]: {error}", file=sys.stderr)
-            failures += 1
+STEP = re.compile(
+    r'\{pc: (\d+), word: (\d+), after: \{regs: \[([0-9, ]+)\], pc: (\d+), '
+    r'sp: (\d+), zero: (true|false), carry: (true|false), state: ([A-Za-z]+)\{\}\}\}\n'
+)
+
+
+def check_trace(case, output):
+    """Check fetch order and register snapshots. Every other byte belongs to the guest."""
+    lines = output.decode("ascii").splitlines(keepends=True)
+    steps, guest = [], []
+    previous = Snapshot(0, 0, 16, True, False, "Running", (0,) * 8)
+    since_step = []
+    for line in lines:
+        match = STEP.fullmatch(line)
+        if not match:
+            guest.append(line)
+            since_step.append(line)
             continue
-        if (result.returncode == 0 and result.stdout == case.expected.encode("utf-8")
-                and not result.stderr):
-            print(f"PASS {case.name} [{route_name}]")
-        else:
-            failures += 1
-            print(
-                f"FAIL {case.name} [{route_name}]: "
-                f"exit={result.returncode} stdout={result.stdout!r} "
-                f"stderr={result.stderr[:500]!r} expected={case.expected!r}",
-                file=sys.stderr,
-            )
-    return failures
+        pc, word, regs, after, sp, zero, carry, state = match.groups()
+        regs = tuple(map(int, regs.split(", ")))
+        pc, word = int(pc), int(word)
+        if pc != previous.after or pc >= len(case.image) // 4:
+            raise ValueError(f"unexpected fetch at PC {pc}")
+        if len(regs) != 8 or struct.unpack_from("<I", case.image, pc * 4)[0] != word:
+            raise ValueError("wrong register count or fetched word")
+        current = Snapshot(pc, int(after), int(sp), zero == "true", carry == "true", state, regs)
+        is_out = word >> 24 == 3
+        expected = [f"{previous.regs[(word >> 16) & 7]}\n"] if is_out else []
+        if since_step != expected:
+            raise ValueError(f"output not attached to its OUT at PC {pc}")
+        if is_out or state != "Running":
+            if (current.regs, current.sp, current.zero, current.carry) != (
+                    previous.regs, previous.sp, previous.zero, previous.carry):
+                raise ValueError(f"OUT or stop changed CPU state at PC {pc}")
+        steps.append(current)
+        previous = current
+        since_step.clear()
+    if "".join(guest) != case.output or tuple(s.pc for s in steps) != case.pcs:
+        raise ValueError("guest output or fetch order changed with tracing")
+    for i, s in enumerate(steps):
+        if not 0 <= s.sp <= 16 or s.state != (case.state if i == len(steps) - 1 else "Running"):
+            raise ValueError(f"unexpected stack pointer or termination at PC {s.pc}")
+        if s.state != "Running" and s.after != s.pc:
+            raise ValueError("a stopped CPU advanced its PC")
+    if case.name == "short_call" and [s.sp for s in steps] != [15, 15, 16, 16, 16]:
+        raise ValueError("CALL/RET stack mismatch")
+    expected_sp = {"bad_call": 16, "short_bad_call": 16, "bad_ret": 15, "call_overflow": 0}
+    if case.name in expected_sp and steps[-1].sp != expected_sp[case.name]:
+        raise ValueError("fault changed SP")
+    if case.name == "high_bits_and_carry" and [s.after for s in steps if s.carry] != [3, 4, 7, 10]:
+        raise ValueError("logic failed to clear carry")
+    if case.name == "wrapping_flags":
+        flags = [(s.regs[2], s.zero, s.carry) for s in steps[1:-1]]
+        if flags != [(4294967295, False, True), (0, True, True),
+                     (2, False, False), (0, True, False)]:
+            raise ValueError(f"wrong wrapping results: {flags}")
 
-def main(argv=None):
+
+def invoke(cmd, timeout, *, code=None):
+    result = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True,
+                            timeout=timeout, cwd=ROOT, check=False)
+    if code is not None:
+        if (result.returncode == 0 or result.stdout or b"file-v1 " not in result.stderr
+                or f"code={code} ".encode() not in result.stderr):
+            raise ValueError(f"expected file-v1 {code} and empty stdout")
+    elif result.returncode or result.stderr:
+        raise ValueError(f"exit {result.returncode}, stderr {result.stderr[:300]!r}")
+    return result.stdout
+
+
+def project(binary, app, route):
+    return [binary, "project", "run", app, "--manifest", "Cerune.toml",
+            "--allow-read", ".", "--route", route]
+
+
+def verify(binary, timeout, native):
+    with tempfile.TemporaryDirectory(prefix="cisa-rom-") as folder:
+        root = Path(folder)
+        runners = {}
+        demo_traces = {}
+        for route in ROUTES:
+            data = root / route
+            data.mkdir()
+            write = [*project(binary, "buttons", route), "--file-root", data]
+            if invoke(write, timeout) or (data / "buttons.rom").read_bytes() != BUTTONS:
+                raise ValueError(f"{route} encoded different button instructions")
+            demo_traces[route] = invoke([*project(binary, "cpu", route), "--", "--trace"], timeout)
+            run = project(binary, "rom", route)
+            invoke([*run, "--", "buttons.rom"], timeout, code="unconfigured")
+            runners[route] = [*run, "--file-root", data, "--"]
+        if native:
+            data = root / "native"
+            data.mkdir()
+            runners["native"] = [native, "--cerune-runtime-v1", "--file-root", data, "--"]
+
+        for case in CASES:
+            reference = None
+            for route, cmd in runners.items():
+                path = root / route / "case.rom"
+                path.write_bytes(case.image)
+                try:
+                    plain = invoke([*cmd, path.name], timeout)
+                    traced = invoke([*cmd, path.name, "--trace"], timeout)
+                    if plain != case.output.encode("ascii") or path.read_bytes() != case.image:
+                        raise ValueError(f"unexpected output {plain[:100]!r} or modified ROM")
+                    check_trace(case, traced)
+                    if case.name == "nested_calls" and route in demo_traces and traced != demo_traces[route]:
+                        raise ValueError("built-in and external ROM traces differ")
+                    if reference is not None and traced != reference:
+                        raise ValueError("trace differs from HIR")
+                    reference = traced
+                except ValueError as e:
+                    raise ValueError(f"{case.name} [{route}]: {e}") from e
+            print(f"PASS {case.name}")
+
+        for route, cmd in runners.items():
+            (root / route / "too-long.rom").write_bytes(pack(OUT) + bytes(262141))
+            invoke([*cmd, "too-long.rom"], timeout, code="limit-exceeded")
+            invoke([*cmd, "missing.rom"], timeout, code="not-found")
+            invoke([*cmd, "../other.rom"], timeout, code="invalid-name")
+            for args in ([], ["--trace"], ["missing.rom", "--other"], ["missing.rom", "--trace", "extra"]):
+                if invoke([*cmd, *args], timeout) != b"usage: rom FILE [--trace]\n":
+                    raise ValueError(f"{route}: usage")
+        print(f"Cisa: {len(CASES)} ROMs x {len(runners)} routes, with and without tracing")
+
+
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", default="cerune", help="Cerune binary or executable path")
-    parser.add_argument("--source", type=Path, default=ROOT / "src" / "cpu.ceru")
+    parser.add_argument("--binary", default="cerune")
+    parser.add_argument("--native", type=Path, help="also check the linked rom executable")
     parser.add_argument("--timeout", type=int, default=30)
-    args = parser.parse_args(argv)
+    args = parser.parse_args()
+    binary = shutil.which(args.binary)
+    if not binary:
+        parser.error("Cerune executable not found")
     if not 1 <= args.timeout <= 120:
         parser.error("timeout must be 1..120 seconds")
-    binary = shutil.which(args.binary)
-    if binary is None and Path(args.binary).is_file():
-        binary = str(Path(args.binary).resolve())
-    if binary is None:
-        parser.error(f"Cerune executable not found: {args.binary}")
     try:
-        original = args.source.read_text(encoding="utf-8")
-        with tempfile.TemporaryDirectory(prefix="cisa-cpu-") as tmp:
-            failures = 0
-            for case in CASES:
-                path = Path(tmp) / f"{case.name}.ceru"
-                path.write_text(build_case(original, case), encoding="utf-8")
-                failures += check_case(binary, path, case, args.timeout)
-    except (OSError, ValueError) as error:
-        print(f"FAIL Cisa regression setup: {error}", file=sys.stderr)
-        return 1
-    print(f"Cisa CPU: {len(CASES)} cases x {len(ROUTES)} routes; failures: {failures}")
-    return int(failures != 0)
+        verify(Path(binary).resolve(), args.timeout, args.native.resolve() if args.native else None)
+    except (OSError, ValueError, struct.error, subprocess.TimeoutExpired) as error:
+        sys.exit(f"FAIL Cisa: {error}")
+
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

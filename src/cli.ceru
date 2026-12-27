@@ -1,0 +1,9 @@
+import "std:env" as env;
+
+pub fn trace_requested(index: i64) -> bool {
+    if env::arg_count() != index + 1 { return false; }
+    match env::arg(index) {
+        env::Argument::Value { text: flag } => { return flag == "--trace"; },
+        env::Argument::Missing {} => { return false; },
+    }
+}
