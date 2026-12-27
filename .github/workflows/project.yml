@@ -21,7 +21,7 @@ jobs:
       - run: cerune project test --manifest Cerune.toml --tests Cerune.test.toml --allow-read .
       - name: Test the ROM fixture generator
         run: python3 -B -m unittest discover -s tests -v
-      - name: Compare CALL and RET on HIR, MIR, SSA and VM
+      - name: Compare stack and logic instructions on HIR, MIR, SSA and VM
         run: python3 -B scripts/check_cpu.py --binary cerune
       - name: Verify the packaged CPU against the nested CALL and RET example
         run: |
