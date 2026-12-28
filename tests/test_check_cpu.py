@@ -32,6 +32,26 @@ class CpuRegressionTests(unittest.TestCase):
             with self.subTest(result=result), self.assertRaises(ValueError):
                 check_trace(PROGRAM, result)
 
+    def test_final_pc_without_a_following_fetch(self):
+        cases = {case.name: case for case in CASES}
+        for name, pc in (("bad_jmp", 1), ("zero_at_reset", 2),
+                         ("fall_through", 1), ("loop", 0)):
+            with self.subTest(name=name):
+                case = cases[name]
+                word = int.from_bytes(case.image[:4], "little")
+                step = (b'{pc: 0, word: %d, after: {regs: [0, 0, 0, 0, 0, 0, 0, 0], '
+                        b'pc: %d, sp: 16, zero: true, carry: false, state: Running{}}}\n'
+                        % (word, pc))
+                # OUT prints before its step. The fetch error or limit comes last.
+                before, after = b"", case.output.encode()
+                if word == OUT:
+                    before, after = b"0\n", b"pc out of range\n1\n"
+                prefix = before + step * (len(case.pcs) - 1)
+                check_trace(case, prefix + step + after)
+                wrong = step.replace(b'pc: %d, sp:' % pc, b'pc: 999, sp:')
+                with self.assertRaisesRegex(ValueError, "final PC"):
+                    check_trace(case, prefix + wrong + after)
+
     def test_check_actual_state_even_if_output_matches(self):
         for old, new in [(b'word: 50331648', b'word: 0'),
                          (b'pc: 1, sp:', b'pc: 0, sp:'),
