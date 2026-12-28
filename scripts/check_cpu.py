@@ -9,6 +9,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from typing import Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 ROUTES = ("hir", "mir", "ssa", "vm")
@@ -35,6 +36,7 @@ class Case:
     output: str
     pcs: tuple
     state: str = "Halt"
+    final_pc: Optional[int] = None  # Required if the final step is still Running.
 
 
 BAD_LENGTH = "expected 1..65536 complete 32-bit words\n"
@@ -60,13 +62,13 @@ CASES = (
     Case("bad_opcode", pack(OUT, 0xFE000000), "0\nunknown opcode\n254\n",
          (0, 1), "UnknownOpcode"),
     # A JMP or taken JZ updates the PC. The next fetch detects a missing word.
-    Case("bad_jmp", pack(0x05000001), "pc out of range\n1\n", (0,), "Running"),
-    Case("zero_at_reset", pack(0x06000002, OUT), "pc out of range\n2\n", (0,), "Running"),
-    Case("fall_through", pack(OUT), "0\npc out of range\n1\n", (0,), "Running"),
+    Case("bad_jmp", pack(0x05000001), "pc out of range\n1\n", (0,), "Running", final_pc=1),
+    Case("zero_at_reset", pack(0x06000002, OUT), "pc out of range\n2\n", (0,), "Running", final_pc=2),
+    Case("fall_through", pack(OUT), "0\npc out of range\n1\n", (0,), "Running", final_pc=1),
     Case("last_word", pack(0x0500FFFF) + bytes(65534 * 4) + pack(HALT),
          "", (0, 65535)),
     Case("last_step", pack(*([0x01000000] * 99), HALT), "", tuple(range(100))),
-    Case("loop", pack(0x05000000), "cycle limit reached\n", (0,) * 100, "Running"),
+    Case("loop", pack(0x05000000), "cycle limit reached\n", (0,) * 100, "Running", final_pc=0),
     Case("empty", b"", BAD_LENGTH, ()),
     Case("partial", pack(OUT) + b"\xff", BAD_LENGTH, ()),
     # Preserve the original ALU cases, including the branch skipped when r3 == 0.
@@ -143,6 +145,9 @@ def check_trace(case, output):
             raise ValueError(f"unexpected stack pointer or termination at PC {s.pc}")
         if s.state != "Running" and s.after != s.pc:
             raise ValueError("a stopped CPU advanced its PC")
+    # A failed fetch or the step limit leaves no next instruction to check against.
+    if steps and case.state == "Running" and steps[-1].after != case.final_pc:
+        raise ValueError(f"expected final PC {case.final_pc}, got {steps[-1].after}")
     if case.name == "short_call" and [s.sp for s in steps] != [15, 15, 16, 16, 16]:
         raise ValueError("CALL/RET stack mismatch")
     expected_sp = {"bad_call": 16, "short_bad_call": 16, "bad_ret": 15, "call_overflow": 0}
