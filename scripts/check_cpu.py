@@ -23,6 +23,21 @@ def pack(*words):
     return struct.pack(f"<{len(words)}I", *words)
 
 
+def ram_sweep():
+    # Read every word before STORE, after STORE, then after PUSH.
+    words = []
+    for i in reversed(range(16)):
+        words.extend((0x01000001 + i, 0x07020000 + i, 0x08000000 + i))
+    # Alternate r0 and r1. One keeps i + 2 from the previous iteration
+    # while the other loads i + 1 for the next PUSH.
+    words.append(0x01010011)
+    for i in reversed(range(16)):
+        source = i % 2
+        words.extend((0x07000000 + ((1 - source) << 16) + i,
+                      0x09000000 + (source << 16), 0x07020000 + i))
+    return pack(*words, 0x03020000, HALT)
+
+
 BUTTONS = pack(0x01000003, 0x01010006, 0x0F020001, 0x0D020201,
                0x03020000, 0x0E030001, 0x03030000, HALT)
 DEMO = (0x0100000A, 0x09000000, 0x01000014, 0x09000000,
@@ -64,6 +79,7 @@ CASES = (
         0x01010001, 0x04020001, 0x09020000, 0x0703000F, 0x0800000F,
         0x0A040000, 0x0B000009, HALT, HALT, 0x0705000F, 0x01060008,
         0x0806000F, 0x0C000000), "", (0, 1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 8)),
+    Case("ram_sweep", ram_sweep(), "2\n", tuple(range(99))),
     Case("bad_load", pack(0x07000010), "ram address out of range\n", (0,), "RamOutOfRange"),
     Case("empty_pop", pack(0x0A000000), "stack underflow\n", (0,), "StackUnderflow"),
     Case("push_overflow", pack(*([0x09000000] * 17)), "stack overflow\n",
