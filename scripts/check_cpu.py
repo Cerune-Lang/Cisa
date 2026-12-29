@@ -93,6 +93,11 @@ CASES = (
         0x01010001, 0x04020001, 0x09010000, 0x0802000E, 0x06000006,
         0x05000006, 0x02020201, 0x06000009, HALT, HALT),
          "", (0, 1, 2, 3, 4, 5, 6, 7, 9)),
+    # MOVI preserves borrow, XOR clears it, ADD sets carry with rd == rs2.
+    # SUB writes a nonzero r7 before OR overwrites it with zero.
+    Case("aliased_alu", pack(
+        0x09000000, 0x01010005, 0x04020001, 0x01FF8009, 0x0F050207, 0x02FF0AFF,
+        0x0D030207, 0x0E040207, 0x0F050505, 0x04070301, 0x0E070505, HALT), "", tuple(range(12))),
     Case("wrapping_flags", pack(
         0x01010001, 0x04020001, 0x02020201, 0x02020101, 0x04020101, HALT),
          "", tuple(range(6))),
@@ -113,6 +118,38 @@ STEP = re.compile(
     r'\{pc: (\d+), word: (\d+), after: \{regs: \[([0-9, ]+)\], pc: (\d+), '
     r'sp: (\d+), zero: (true|false), carry: (true|false), state: ([A-Za-z]+)\{\}\}\}\n'
 )
+
+
+def check_alu(word, before, after):
+    """Read both operands before replacing the destination, even when they alias."""
+    op = word >> 24
+    left = before.regs[(word >> 8) & 7]
+    right = before.regs[word & 7]
+    carry = False
+    if op == 0x01:
+        value = word & 0xffff
+        carry = before.carry
+    elif op == 0x02:
+        value = left + right
+        carry = value > 0xffffffff
+    elif op == 0x04:
+        value = left - right
+        carry = value < 0
+    elif op == 0x0d:
+        value = left & right
+    elif op == 0x0e:
+        value = left | right
+    elif op == 0x0f:
+        value = left ^ right
+    else:
+        return
+
+    value &= 0xffffffff
+    regs = list(before.regs)
+    regs[(word >> 16) & 7] = value
+    expected = (tuple(regs), before.sp, value == 0, carry)
+    if (after.regs, after.sp, after.zero, after.carry) != expected:
+        raise ValueError(f"wrong ALU result at PC {after.pc}: expected {expected}, got {after}")
 
 
 def check_trace(case, output):
@@ -145,6 +182,7 @@ def check_trace(case, output):
                     previous.regs, previous.sp, previous.zero, previous.carry):
                 action = PRESERVE.get(opcode, "stop")
                 raise ValueError(f"{action} changed registers, SP or flags at PC {pc}")
+        check_alu(word, previous, current)
         steps.append(current)
         previous = current
         since_step.clear()

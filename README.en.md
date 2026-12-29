@@ -50,7 +50,9 @@ python -B -m unittest discover -s tests -v
 python -B scripts/check_cpu.py --binary cerune
 ```
 
-[Registered tests](Cerune.test.toml) cover the built-in ROM, the 64 bytes for all 16 instruction encodings and the missing file name. The [comparison script](scripts/check_cpu.py) checks 24 images with and without traces on HIR, MIR, SSA and VM. In one example the CPU visits instructions 0 → 3 → 4 → 1 → 2, prints 4660 and restores SP to 16. Other cases check the last address, stack faults, arithmetic flags, output before a fault and the 100-step limit.
+[Registered tests](Cerune.test.toml) cover the built-in ROM, the 64 bytes for all 16 instruction encodings and the missing file name. The [comparison script](scripts/check_cpu.py) checks 25 images with and without traces on HIR, MIR, SSA and VM. In one example the CPU visits instructions 0 → 3 → 4 → 1 → 2, prints 4660 and restores SP to 16. Other cases check the last address, stack faults, arithmetic flags, output before a fault and the 100-step limit.
+
+For `MOVI`, arithmetic and bitwise instructions, the checker computes the expected registers and flags from the values before the instruction. In `buttons`, the third instruction writes `3 XOR 6 = 5` and clears both Zero and Carry. The checker catches a wrong flag even if the next instruction overwrites it.
 
 `JZ` reads Zero to choose the next instruction. Whether the jump is taken or falls through, all eight registers, SP, Zero and Carry must retain their previous values. The checker tests this rule for `JMP`, `STORE`, `OUT` and stopped instructions too, so it can catch an error even when every route agrees.
 
