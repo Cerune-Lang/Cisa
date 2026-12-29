@@ -86,6 +86,28 @@ class CpuRegressionTests(unittest.TestCase):
                 with self.subTest(case=name, change=i), self.assertRaisesRegex(ValueError, "changed registers"):
                     check_trace(case, prefix + trace + output.encode())
 
+    def test_stack_steps_even_when_the_next_instruction_hides_the_error(self):
+        # CALL writes 1 to RAM[15]. LOAD reads it, then RET uses that same 1.
+        words = (0x0B000002, HALT, 0x0700000F, 0x0C000000)
+        case = Case("stack_read", pack(*words), "", (0, 2, 3, 1))
+
+        def step(pc, target, sp, r0, state="Running"):
+            regs = [r0] + [0] * 7
+            return (f"{{pc: {pc}, word: {words[pc]}, after: {{regs: {regs}, pc: {target}, "
+                    f"sp: {sp}, zero: {str(not r0).lower()}, carry: false, state: {state}{{}}}}}}\n").encode()
+
+        rows = [step(0, 2, 15, 0), step(2, 3, 15, 1), step(3, 1, 16, 1), step(1, 1, 16, 1, "Halt")]
+        check_trace(case, b"".join(rows))
+        for index, row in enumerate(rows[:3]):
+            for old, new in [(b"carry: false", b"carry: true"), (b"sp: 1", b"sp: 0"),
+                             (b"regs: [", b"regs: [9"), (b"zero: true", b"zero: false"),
+                             (b"zero: false", b"zero: true")]:
+                if old in row:
+                    changed = rows.copy()
+                    changed[index] = row.replace(old, new)
+                    with self.subTest(index=index, field=old), self.assertRaisesRegex(ValueError, "memory step"):
+                        check_trace(case, b"".join(changed))
+
     def test_alu_steps_even_when_the_next_instruction_overwrites_the_error(self):
         case = next(c for c in CASES if c.name == "aliased_alu")
         # Hand-computed results, including unsigned wrap and a write back to r7.
