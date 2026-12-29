@@ -59,6 +59,17 @@ CASES = (
          "return address out of range\n", (0, 1, 2), "BadReturn"),
     Case("ram", pack(0x0100ABCD, 0x0800000F, 0x0701000F, 0x03010000, HALT),
          "43981\n", (0, 1, 2, 3, 4)),
+    # PUSH and CALL write RAM[15]. STORE can replace a value or a return address.
+    Case("shared_stack", pack(
+        0x01010001, 0x04020001, 0x09020000, 0x0703000F, 0x0800000F,
+        0x0A040000, 0x0B000009, HALT, HALT, 0x0705000F, 0x01060008,
+        0x0806000F, 0x0C000000), "", (0, 1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 8)),
+    Case("bad_load", pack(0x07000010), "ram address out of range\n", (0,), "RamOutOfRange"),
+    Case("empty_pop", pack(0x0A000000), "stack underflow\n", (0,), "StackUnderflow"),
+    Case("push_overflow", pack(*([0x09000000] * 17)), "stack overflow\n",
+         tuple(range(17)), "StackOverflow"),
+    Case("bad_call_full", pack(*([0x09000000] * 16), 0x0B000011),
+         "call target out of range\n", tuple(range(17)), "BadCall"),
     Case("bad_ram", pack(OUT, 0x08000010), "0\nram address out of range\n",
          (0, 1), "RamOutOfRange"),
     Case("bad_opcode", pack(OUT, 0xFE000000), "0\nunknown opcode\n254\n",
@@ -152,10 +163,57 @@ def check_alu(word, before, after):
         raise ValueError(f"wrong ALU result at PC {after.pc}: expected {expected}, got {after}")
 
 
+def check_memory(word, before, after, ram, words):
+    """Replay stack and data accesses against the same 16 words of RAM."""
+    op = word >> 24
+    if not 0x07 <= op <= 0x0c:
+        return
+    rd, addr = (word >> 16) & 7, word & 0xffff
+    sp, zero = before.sp, before.zero
+    regs = list(before.regs)
+    pc = after.pc + 1
+    fault = None
+    if op in (0x07, 0x08) and addr >= len(ram):
+        fault = "RamOutOfRange"
+    elif op == 0x0b and addr >= words:
+        fault = "BadCall"
+    elif op in (0x09, 0x0b) and sp == 0:
+        fault = "StackOverflow"
+    elif op in (0x0a, 0x0c) and sp == len(ram):
+        fault = "StackUnderflow"
+    elif op == 0x0c and ram[sp] >= words:
+        fault = "BadReturn"
+    if fault:
+        if after.state != fault:
+            raise ValueError(f"expected {fault} at PC {after.pc}")
+        return  # check_trace also checks that a fault preserves the CPU.
+
+    if op == 0x08:  # STORE
+        ram[addr] = regs[rd]
+    elif op in (0x09, 0x0b):  # PUSH or CALL
+        sp -= 1
+        ram[sp] = regs[rd] if op == 0x09 else pc
+        if op == 0x0b:
+            pc = addr
+    elif op == 0x0c:  # RET
+        pc = ram[sp]
+        sp += 1
+    else:  # LOAD or POP
+        regs[rd] = ram[addr if op == 0x07 else sp]
+        zero = regs[rd] == 0
+        if op == 0x0a:
+            sp += 1
+
+    expected = Snapshot(after.pc, pc, sp, zero, before.carry, "Running", tuple(regs))
+    if after != expected:
+        raise ValueError(f"wrong memory step at PC {after.pc}: expected {expected}, got {after}")
+
+
 def check_trace(case, output):
     """Check fetch order and register snapshots. Every other byte belongs to the guest."""
     lines = output.decode("ascii").splitlines(keepends=True)
     steps, guest = [], []
+    ram = [0] * 16
     previous = Snapshot(0, 0, 16, True, False, "Running", (0,) * 8)
     since_step = []
     for line in lines:
@@ -183,6 +241,7 @@ def check_trace(case, output):
                 action = PRESERVE.get(opcode, "stop")
                 raise ValueError(f"{action} changed registers, SP or flags at PC {pc}")
         check_alu(word, previous, current)
+        check_memory(word, previous, current, ram, len(case.image) // 4)
         steps.append(current)
         previous = current
         since_step.clear()
