@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 ROUTES = ("hir", "mir", "ssa", "vm")
 HALT = 0xFF000000
 OUT = 0x03000000  # r0 starts at zero
+# These opcodes can change PC, RAM or guest output while keeping all CPU data.
+PRESERVE = {0x03: "OUT", 0x05: "JMP", 0x06: "JZ", 0x08: "STORE"}
 
 
 def pack(*words):
@@ -85,6 +87,12 @@ CASES = (
         0x01010003, 0x01020005, 0x04030002, 0x04040001, 0x0D040304, 0x03040000,
         0x04040001, 0x0E040304, 0x03040000, 0x04040001, 0x0F040401, 0x03040000, HALT),
          "4294967289\n4294967295\n4294967294\n", tuple(range(13))),
+    # SUB borrows, PUSH leaves SP at 15. JZ falls through, then ADD wraps
+    # r2 to zero and the next JZ jumps over the first HALT.
+    Case("preserve_after_push", pack(
+        0x01010001, 0x04020001, 0x09010000, 0x0802000E, 0x06000006,
+        0x05000006, 0x02020201, 0x06000009, HALT, HALT),
+         "", (0, 1, 2, 3, 4, 5, 6, 7, 9)),
     Case("wrapping_flags", pack(
         0x01010001, 0x04020001, 0x02020201, 0x02020101, 0x04020101, HALT),
          "", tuple(range(6))),
@@ -127,14 +135,16 @@ def check_trace(case, output):
         if len(regs) != 8 or struct.unpack_from("<I", case.image, pc * 4)[0] != word:
             raise ValueError("wrong register count or fetched word")
         current = Snapshot(pc, int(after), int(sp), zero == "true", carry == "true", state, regs)
-        is_out = word >> 24 == 3
+        opcode = word >> 24
+        is_out = opcode == 0x03
         expected = [f"{previous.regs[(word >> 16) & 7]}\n"] if is_out else []
         if since_step != expected:
             raise ValueError(f"output not attached to its OUT at PC {pc}")
-        if is_out or state != "Running":
+        if opcode in PRESERVE or state != "Running":
             if (current.regs, current.sp, current.zero, current.carry) != (
                     previous.regs, previous.sp, previous.zero, previous.carry):
-                raise ValueError(f"OUT or stop changed CPU state at PC {pc}")
+                action = PRESERVE.get(opcode, "stop")
+                raise ValueError(f"{action} changed registers, SP or flags at PC {pc}")
         steps.append(current)
         previous = current
         since_step.clear()
@@ -155,6 +165,9 @@ def check_trace(case, output):
         raise ValueError("fault changed SP")
     if case.name == "high_bits_and_carry" and [s.after for s in steps if s.carry] != [3, 4, 7, 10]:
         raise ValueError("logic failed to clear carry")
+    if case.name == "preserve_after_push":
+        if any(s.sp != 15 or not s.carry or s.zero != (s.pc >= 6) for s in steps[2:]):
+            raise ValueError("expected SP=15 and carry set from PUSH through HALT, zero set by ADD")
     if case.name == "wrapping_flags":
         flags = [(s.regs[2], s.zero, s.carry) for s in steps[1:-1]]
         if flags != [(4294967295, False, True), (0, True, True),
