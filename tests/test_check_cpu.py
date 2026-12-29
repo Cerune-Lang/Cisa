@@ -52,6 +52,45 @@ class CpuRegressionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "final PC"):
                     check_trace(case, prefix + wrong + after)
 
+    def test_branches_and_store_preserve_registers_stack_and_flags(self):
+        # With r7 set to one, JZ falls through. At reset it jumps.
+        mov = 0x01070001
+        for name, words, target in (
+            ("jmp", (0x05000003,), 3),
+            ("taken", (0x06000003,), 3),
+            ("fallthrough", (mov, 0x06000003), 2),
+            ("store", (mov, 0x0807000F), 2),
+        ):
+            output = f"pc out of range\n{target}\n"
+            case = Case(name, pack(*words), output, tuple(range(len(words))), "Running", target)
+            pc = len(words) - 1
+            regs = [0] * 7 + [pc]
+            zero = "false" if pc else "true"
+
+            def record(index, after, values, sp=16, z=zero, carry="false"):
+                return (f"{{pc: {index}, word: {words[index]}, after: {{regs: {values}, pc: {after}, "
+                        f"sp: {sp}, zero: {z}, carry: {carry}, state: Running{{}}}}}}\n").encode()
+
+            prefix = record(0, 1, regs) if pc else b""
+            check_trace(case, prefix + record(pc, target, regs) + output.encode())
+            altered = [
+                record(pc, target, regs, sp=15),
+                record(pc, target, regs, z="true" if pc else "false"),
+                record(pc, target, regs, carry="true"),
+            ]
+            for i in range(8):
+                wrong = regs.copy()
+                wrong[i] = 9
+                altered.append(record(pc, target, wrong))
+            for i, trace in enumerate(altered):
+                with self.subTest(case=name, change=i), self.assertRaisesRegex(ValueError, "changed registers"):
+                    check_trace(case, prefix + trace + output.encode())
+
+    def test_halt_retains_carry(self):
+        guest, first, last = TRACE.splitlines(keepends=True)
+        with self.assertRaisesRegex(ValueError, "stop changed"):
+            check_trace(PROGRAM, guest + first + last.replace(b"carry: false", b"carry: true"))
+
     def test_check_actual_state_even_if_output_matches(self):
         for old, new in [(b'word: 50331648', b'word: 0'),
                          (b'pc: 1, sp:', b'pc: 0, sp:'),
