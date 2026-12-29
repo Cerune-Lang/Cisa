@@ -86,6 +86,45 @@ class CpuRegressionTests(unittest.TestCase):
                 with self.subTest(case=name, change=i), self.assertRaisesRegex(ValueError, "changed registers"):
                     check_trace(case, prefix + trace + output.encode())
 
+    def test_alu_steps_even_when_the_next_instruction_overwrites_the_error(self):
+        case = next(c for c in CASES if c.name == "aliased_alu")
+        # Hand-computed results, including unsigned wrap and a write back to r7.
+        writes = [
+            (1, 5, False), (2, 0xfffffffb, True), (7, 0x8009, True),
+            (7, 0x8004, True), (3, 0x8000, False), (4, 0xffffffff, False),
+            (5, 0xffff7fff, False), (5, 0, False), (6, 0, False), (7, 0x7ffb, False),
+        ]
+        regs = [0] * 8
+        lines = []
+
+        def record(pc, zero, carry, state="Running"):
+            word = int.from_bytes(case.image[4 * pc:4 * pc + 4], "little")
+            after = pc + (state == "Running")
+            return (f"{{pc: {pc}, word: {word}, after: {{regs: {regs}, pc: {after}, sp: 15, "
+                    f"zero: {str(zero).lower()}, carry: {str(carry).lower()}, state: {state}{{}}}}}}\n").encode()
+
+        lines.append(record(0, True, False))
+        for pc, (rd, value, carry) in enumerate(writes, 1):
+            regs[rd] = value
+            lines.append(record(pc, value == 0, carry))
+        lines.append(record(11, False, False, "Halt"))
+        check_trace(case, b"".join(lines))
+
+        for pc in range(1, 11):
+            for field in (b"zero", b"carry"):
+                wrong = lines.copy()
+                flag = b"true" if field + b": true" in lines[pc] else b"false"
+                flipped = b"false" if flag == b"true" else b"true"
+                wrong[pc] = lines[pc].replace(field + b": " + flag, field + b": " + flipped)
+                with self.subTest(pc=pc, field=field), self.assertRaisesRegex(ValueError, f"ALU result at PC {pc}"):
+                    check_trace(case, b"".join(wrong))
+
+        for old, new in [(b"sp: 15", b"sp: 16"), (b"32772", b"32773"), (b"[0,", b"[1,")]:
+            wrong = lines.copy()
+            wrong[4] = lines[4].replace(old, new)
+            with self.subTest(change=old), self.assertRaisesRegex(ValueError, "ALU result at PC 4"):
+                check_trace(case, b"".join(wrong))
+
     def test_halt_retains_carry(self):
         guest, first, last = TRACE.splitlines(keepends=True)
         with self.assertRaisesRegex(ValueError, "stop changed"):
