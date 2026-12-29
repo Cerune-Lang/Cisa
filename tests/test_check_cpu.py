@@ -91,8 +91,8 @@ class CpuRegressionTests(unittest.TestCase):
         # Hand-computed results, including unsigned wrap and a write back to r7.
         writes = [
             (1, 5, False), (2, 0xfffffffb, True), (7, 0x8009, True),
-            (7, 0x8004, True), (3, 0x8000, False), (4, 0xffffffff, False),
-            (5, 0xffff7fff, False), (5, 0, False), (6, 0, False), (7, 0x7ffb, False),
+            (5, 0xffff7ff2, False), (7, 0x8004, True), (3, 0x8000, False),
+            (4, 0xffffffff, False), (5, 0, False), (7, 0x7ffb, False), (7, 0, False),
         ]
         regs = [0] * 8
         lines = []
@@ -107,7 +107,7 @@ class CpuRegressionTests(unittest.TestCase):
         for pc, (rd, value, carry) in enumerate(writes, 1):
             regs[rd] = value
             lines.append(record(pc, value == 0, carry))
-        lines.append(record(11, False, False, "Halt"))
+        lines.append(record(11, True, False, "Halt"))
         check_trace(case, b"".join(lines))
 
         for pc in range(1, 11):
@@ -121,8 +121,8 @@ class CpuRegressionTests(unittest.TestCase):
 
         for old, new in [(b"sp: 15", b"sp: 16"), (b"32772", b"32773"), (b"[0,", b"[1,")]:
             wrong = lines.copy()
-            wrong[4] = lines[4].replace(old, new)
-            with self.subTest(change=old), self.assertRaisesRegex(ValueError, "ALU result at PC 4"):
+            wrong[5] = lines[5].replace(old, new)
+            with self.subTest(change=old), self.assertRaisesRegex(ValueError, "ALU result at PC 5"):
                 check_trace(case, b"".join(wrong))
 
     def test_halt_retains_carry(self):

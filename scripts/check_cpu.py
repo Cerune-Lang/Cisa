@@ -93,11 +93,11 @@ CASES = (
         0x01010001, 0x04020001, 0x09010000, 0x0802000E, 0x06000006,
         0x05000006, 0x02020201, 0x06000009, HALT, HALT),
          "", (0, 1, 2, 3, 4, 5, 6, 7, 9)),
-    # Preserve the borrow through MOVI, then wrap to a nonzero value with rd == rs2.
+    # MOVI preserves borrow, XOR clears it, ADD sets carry with rd == rs2.
+    # SUB writes a nonzero r7 before OR overwrites it with zero.
     Case("aliased_alu", pack(
-        0x09000000, 0x01010005, 0x04020001, 0x01FF8009, 0x02FF0AFF,
-        0x0D030207, 0x0E040207, 0x0F050207, 0x0F050505, 0x0E060505,
-        0x04070301, HALT), "", tuple(range(12))),
+        0x09000000, 0x01010005, 0x04020001, 0x01FF8009, 0x0F050207, 0x02FF0AFF,
+        0x0D030207, 0x0E040207, 0x0F050505, 0x04070301, 0x0E070505, HALT), "", tuple(range(12))),
     Case("wrapping_flags", pack(
         0x01010001, 0x04020001, 0x02020201, 0x02020101, 0x04020101, HALT),
          "", tuple(range(6))),
