@@ -50,7 +50,11 @@ python -B -m unittest discover -s tests -v
 python -B scripts/check_cpu.py --binary cerune
 ```
 
-[Registered tests](Cerune.test.toml) cover the built-in ROM, the 64 bytes for all 16 instruction encodings and the missing file name. The [comparison script](scripts/check_cpu.py) checks 30 images with and without traces on HIR, MIR, SSA and VM. In one example the CPU visits instructions 0 → 3 → 4 → 1 → 2, prints 4660 and restores SP to 16. In `shared_stack`, CALL saves return address 7 in RAM slot 15. LOAD reads 7, STORE replaces it with 8 and RET returns to instruction 8. The checker tracks all 16 words and checks registers, flags, SP and the next PC after each memory instruction, even when the program prints nothing. Other cases check the last address, stack faults, arithmetic flags, output before a fault and the 100-step limit.
+[Registered tests](Cerune.test.toml) cover the built-in ROM, the 64 bytes for all 16 instruction encodings and the missing file name. The [comparison script](scripts/check_cpu.py) checks 31 images with and without traces on HIR, MIR, SSA and VM.
+
+In one example the CPU visits instructions 0 → 3 → 4 → 1 → 2, prints 4660 and restores SP to 16. In `shared_stack`, CALL saves return address 7 in RAM slot 15. LOAD reads 7, STORE replaces it with 8 and RET returns to instruction 8. The checker tracks all 16 words and checks registers, flags, SP and the next PC after each memory instruction, even when the program prints nothing.
+
+In `ram_sweep`, each RAM word at address `i` reads as 0 initially, `i + 1` after STORE and `i + 2` after PUSH. The output only shows the last value at address 0, so the checker inspects each LOAD. Other cases check the last address, stack faults, arithmetic flags, output before a fault and the 100-step limit.
 
 For `MOVI`, arithmetic and bitwise instructions, the checker computes the expected registers and flags from the values before the instruction. In `buttons`, the third instruction writes `3 XOR 6 = 5` and clears both Zero and Carry. The checker catches a wrong flag even if the next instruction overwrites it.
 
